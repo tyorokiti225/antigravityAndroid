@@ -24,6 +24,7 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
   fs.mkdirSync(path.join(tmpWsRoot, 'proj-a'));
   const openedCalls = [];
   const gitPullCalls = [];
+  const psCalls = [];
 
   const appServer = createAppServer(
     {
@@ -52,6 +53,25 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
             shell: 'powershell',
             exitCode: 0,
             stdout: 'Already up to date.',
+            stderr: '',
+          };
+        },
+        runPowerShellCommand: async (targetDir, command, opts = {}) => {
+          psCalls.push({ targetDir, command, detached: Boolean(opts.detached) });
+          if (typeof opts.onEvent === 'function') {
+            opts.onEvent({ phase: 'start', elapsedMs: 1 });
+            opts.onEvent({ phase: 'stdout', chunk: 'line-1\n', elapsedMs: 5 });
+            opts.onEvent({ phase: 'done', exitCode: 0, elapsedMs: 10 });
+          }
+          return {
+            ok: true,
+            detached: Boolean(opts.detached),
+            path: targetDir,
+            command,
+            shell: 'powershell',
+            exitCode: 0,
+            elapsedMs: 10,
+            stdout: 'line-1',
             stderr: '',
           };
         },
@@ -288,6 +308,26 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
     assert.equal(gitPullData.path, 'C:\\xampp\\htdocs\\antigravityanroid');
     assert.equal(gitPullData.stdout, 'Already up to date.');
     assert.deepEqual(gitPullCalls, ['C:\\xampp\\htdocs\\antigravityanroid']);
+
+    const psRes = await fetch(`${baseUrl}/api/workspaces/powershell`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({
+        command: 'git status',
+        target: 'workspace',
+        detached: false,
+        runId: 'test-ps-run-1',
+      }),
+    });
+    assert.equal(psRes.status, 200);
+    const psData = await psRes.json();
+    assert.equal(psData.ok, true);
+    assert.equal(psData.stdout, 'line-1');
+    assert.equal(psCalls.length, 1);
+    assert.equal(psCalls[0].targetDir, 'C:\\xampp\\htdocs\\antigravityanroid');
+    await waitFor(() =>
+      wsEvents.some((ev) => ev.type === 'ps_progress' && ev.data?.runId === 'test-ps-run-1' && ev.data?.phase === 'done')
+    );
 
     const convListRes = await fetch(`${baseUrl}/api/conversations`, { headers: { Cookie: cookieHeader } });
     assert.equal(convListRes.status, 200);

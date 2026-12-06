@@ -21,6 +21,7 @@ const el = {
   targetTitle: document.getElementById('target-title'),
   workspaceBtn: document.getElementById('workspace-btn'),
   gitPullBtn: document.getElementById('git-pull-btn'),
+  psBtn: document.getElementById('ps-btn'),
   historyBtn: document.getElementById('history-btn'),
   viewModeBtn: document.getElementById('view-mode-btn'),
   reconnectBtn: document.getElementById('reconnect-btn'),
@@ -79,6 +80,24 @@ const el = {
   gitPullOutput: document.getElementById('git-pull-output'),
   gitPullCancelBtn: document.getElementById('git-pull-cancel-btn'),
   gitPullConfirmBtn: document.getElementById('git-pull-confirm-btn'),
+  psModal: document.getElementById('ps-modal'),
+  psModalClose: document.getElementById('ps-modal-close'),
+  psTargetPath: document.getElementById('ps-target-path'),
+  psCommandInput: document.getElementById('ps-command-input'),
+  psDetachedCheckbox: document.getElementById('ps-detached-checkbox'),
+  psConfirmBox: document.getElementById('ps-confirm-box'),
+  psConfirmSummary: document.getElementById('ps-confirm-summary'),
+  psConfirmBackBtn: document.getElementById('ps-confirm-back-btn'),
+  psConfirmRunBtn: document.getElementById('ps-confirm-run-btn'),
+  psInitialActions: document.getElementById('ps-initial-actions'),
+  psCancelBtn: document.getElementById('ps-cancel-btn'),
+  psReviewBtn: document.getElementById('ps-review-btn'),
+  psProgressWrap: document.getElementById('ps-progress-wrap'),
+  psProgressDot: document.getElementById('ps-progress-dot'),
+  psProgressLabel: document.getElementById('ps-progress-label'),
+  psProgressElapsed: document.getElementById('ps-progress-elapsed'),
+  psProgressBar: document.getElementById('ps-progress-bar'),
+  psOutput: document.getElementById('ps-output'),
   toast: document.getElementById('toast'),
 };
 
@@ -108,6 +127,10 @@ const appState = {
   sending: false,
   usageLoading: false,
   usageAutoFetched: false,
+  activePsRunId: null,
+  psElapsedTimer: null,
+  psStartedAt: 0,
+  psStreamBuffer: '',
   toastTimer: null,
 };
 
@@ -527,6 +550,8 @@ function connectWebSocket() {
         renderMessages();
         renderActions();
         maybeAutoFetchUsage();
+      } else if (msg.type === 'ps_progress') {
+        handlePsProgressEvent(msg.data);
       }
     } catch {}
   };
@@ -1194,6 +1219,253 @@ el.gitPullConfirmBtn.addEventListener('click', async () => {
     el.gitPullConfirmBtn.dataset.running = 'false';
     el.gitPullConfirmBtn.textContent = '再実行';
     el.gitPullCancelBtn.disabled = false;
+  }
+});
+
+// Arbitrary PowerShell command runner modal
+function getSelectedPsTarget() {
+  const checked = el.psModal.querySelector('input[name="ps-target"]:checked');
+  return checked ? checked.value : 'workspace';
+}
+
+function setSelectedPsTarget(val) {
+  const radio = el.psModal.querySelector(`input[name="ps-target"][value="${val}"]`);
+  if (radio) radio.checked = true;
+}
+
+function updatePsTargetDisplay() {
+  const target = getSelectedPsTarget();
+  if (target === 'bridge') {
+    el.psTargetPath.textContent = 'ブリッジサーバー本体フォルダ (antigravityAndroid)';
+  } else {
+    el.psTargetPath.textContent =
+      appState.bridgeState?.currentWorkspace || '未取得（IDE 未接続時は「ブリッジ本体フォルダ」を選択してください）';
+  }
+}
+
+function resetPsConfirmStep() {
+  el.psConfirmBox.hidden = true;
+  el.psInitialActions.hidden = false;
+}
+
+function closePsModal() {
+  if (el.psConfirmRunBtn.dataset.running === 'true') return;
+  el.psModal.hidden = true;
+}
+
+
+function stopPsElapsedTimer() {
+  if (appState.psElapsedTimer) {
+    clearInterval(appState.psElapsedTimer);
+    appState.psElapsedTimer = null;
+  }
+}
+
+function setPsProgressUi(stateKind, labelText, elapsedMs = null) {
+  el.psProgressWrap.hidden = false;
+  el.psProgressLabel.textContent = labelText;
+  const statusEl = el.psProgressLabel.parentElement;
+  statusEl.className = 'ps-progress-status';
+  el.psProgressBar.className = 'ps-progress-bar';
+
+  if (stateKind === 'running') {
+    el.psProgressDot.hidden = false;
+    el.psProgressBar.classList.add('indeterminate');
+  } else if (stateKind === 'success') {
+    el.psProgressDot.hidden = true;
+    statusEl.classList.add('is-success');
+    el.psProgressBar.classList.add('is-success');
+  } else if (stateKind === 'error') {
+    el.psProgressDot.hidden = true;
+    statusEl.classList.add('is-error');
+    el.psProgressBar.classList.add('is-error');
+  }
+
+  if (typeof elapsedMs === 'number' && Number.isFinite(elapsedMs)) {
+    el.psProgressElapsed.textContent = `${(elapsedMs / 1000).toFixed(1)}秒`;
+  }
+}
+
+function handlePsProgressEvent(ev) {
+  if (!ev || !appState.activePsRunId || ev.runId !== appState.activePsRunId) return;
+  if (ev.phase === 'stdout' || ev.phase === 'stderr') {
+    const chunk = String(ev.chunk || '');
+    if (chunk) {
+      appState.psStreamBuffer += chunk;
+      el.psOutput.hidden = false;
+      el.psOutput.textContent = appState.psStreamBuffer;
+      el.psOutput.scrollTop = el.psOutput.scrollHeight;
+    }
+    setPsProgressUi('running', ev.phase === 'stderr' ? '実行中（出力受信中）...' : '実行中...', ev.elapsedMs);
+  } else if (ev.phase === 'done') {
+    stopPsElapsedTimer();
+    const ok = ev.exitCode === 0;
+    setPsProgressUi(
+      ok ? 'success' : 'error',
+      ok ? `完了 (終了コード: ${ev.exitCode})` : `失敗 (終了コード: ${ev.exitCode})`,
+      ev.elapsedMs
+    );
+  } else if (ev.phase === 'error') {
+    stopPsElapsedTimer();
+    setPsProgressUi('error', 'エラー終了', ev.elapsedMs);
+  }
+}
+
+function openPsModal() {
+  const hasWs = Boolean(appState.bridgeState?.currentWorkspace);
+  setSelectedPsTarget(hasWs ? 'workspace' : 'bridge');
+  updatePsTargetDisplay();
+  resetPsConfirmStep();
+  stopPsElapsedTimer();
+  appState.activePsRunId = null;
+  appState.psStreamBuffer = '';
+  el.psProgressWrap.hidden = true;
+  el.psOutput.hidden = true;
+  el.psOutput.textContent = '';
+  el.psOutput.className = 'confirm-output';
+  el.psConfirmRunBtn.disabled = false;
+  el.psConfirmRunBtn.dataset.running = 'false';
+  el.psConfirmRunBtn.textContent = '本当に実行する';
+  el.psModal.hidden = false;
+  el.psCommandInput.focus();
+}
+
+el.psBtn.addEventListener('click', openPsModal);
+el.psModalClose.addEventListener('click', closePsModal);
+el.psCancelBtn.addEventListener('click', closePsModal);
+el.psModal.addEventListener('click', (e) => {
+  if (e.target === el.psModal) closePsModal();
+});
+
+el.psModal.querySelectorAll('input[name="ps-target"]').forEach((r) => {
+  r.addEventListener('change', () => {
+    updatePsTargetDisplay();
+    resetPsConfirmStep();
+  });
+});
+
+el.psModal.querySelectorAll('.ps-preset-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    el.psCommandInput.value = btn.dataset.cmd || '';
+    el.psDetachedCheckbox.checked = btn.dataset.detached === 'true';
+    if (btn.dataset.target) {
+      setSelectedPsTarget(btn.dataset.target);
+      updatePsTargetDisplay();
+    }
+    resetPsConfirmStep();
+    el.psCommandInput.focus();
+  });
+});
+
+el.psCommandInput.addEventListener('input', () => {
+  const val = el.psCommandInput.value || '';
+  if (/stop-server\.ps1|start-server\.ps1|run-bridge-daemon\.ps1/i.test(val)) {
+    el.psDetachedCheckbox.checked = true;
+  }
+  resetPsConfirmStep();
+});
+
+el.psReviewBtn.addEventListener('click', () => {
+  const cmd = el.psCommandInput.value.trim();
+  const target = getSelectedPsTarget();
+  if (!cmd) {
+    showToast('実行するコマンドを入力してください');
+    el.psCommandInput.focus();
+    return;
+  }
+  if (target === 'workspace' && !appState.bridgeState?.currentWorkspace) {
+    showToast('IDE の開発フォルダが未取得です。「ブリッジ本体フォルダ」を選ぶか IDE に接続してください');
+    return;
+  }
+  const dirLabel =
+    target === 'bridge' ? 'ブリッジ本体フォルダ' : appState.bridgeState.currentWorkspace;
+  const modeLabel = el.psDetachedCheckbox.checked ? 'バックグラウンド実行' : '通常実行（出力待機）';
+  el.psConfirmSummary.textContent = `対象: ${dirLabel}\nモード: ${modeLabel}\nコマンド:\n${cmd}`;
+  el.psConfirmBox.hidden = false;
+  el.psInitialActions.hidden = true;
+});
+
+el.psConfirmBackBtn.addEventListener('click', resetPsConfirmStep);
+
+el.psConfirmRunBtn.addEventListener('click', async () => {
+  const command = el.psCommandInput.value.trim();
+  const target = getSelectedPsTarget();
+  const detached = el.psDetachedCheckbox.checked;
+  if (!command) return;
+
+  const runId = `ps-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  appState.activePsRunId = runId;
+  appState.psStreamBuffer = '';
+  appState.psStartedAt = Date.now();
+  stopPsElapsedTimer();
+  setPsProgressUi('running', detached ? 'バックグラウンド開始中...' : 'PowerShell 実行中...', 0);
+  appState.psElapsedTimer = setInterval(() => {
+    const ms = Date.now() - appState.psStartedAt;
+    el.psProgressElapsed.textContent = `${(ms / 1000).toFixed(1)}秒`;
+  }, 100);
+
+  el.psConfirmRunBtn.disabled = true;
+  el.psConfirmRunBtn.dataset.running = 'true';
+  el.psConfirmRunBtn.textContent = '実行中...';
+  el.psConfirmBackBtn.disabled = true;
+  el.psOutput.hidden = false;
+  el.psOutput.className = 'confirm-output';
+  el.psOutput.textContent = 'PowerShell コマンドを実行しています...';
+
+  try {
+    const res = await fetch('/api/workspaces/powershell', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command, target, detached, runId }),
+    });
+    if (res.status === 401) {
+      stopPsElapsedTimer();
+      el.psConfirmRunBtn.dataset.running = 'false';
+      closePsModal();
+      switchToLogin();
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    const elapsedMs = typeof data?.elapsedMs === 'number' ? data.elapsedMs : Date.now() - appState.psStartedAt;
+    stopPsElapsedTimer();
+    const combinedOutput = [data?.stdout, data?.stderr, data?.error].filter(Boolean).join('\n').trim();
+    if (res.ok && data?.ok) {
+      setPsProgressUi(
+        'success',
+        detached ? 'バックグラウンド開始済み' : `完了 (終了コード: ${data?.exitCode ?? 0})`,
+        elapsedMs
+      );
+      el.psOutput.className = 'confirm-output is-success';
+      el.psOutput.textContent = combinedOutput || appState.psStreamBuffer || '(出力なし・正常終了)';
+      showToast(detached ? 'バックグラウンドで実行を開始しました' : 'PowerShell コマンドが完了しました');
+    } else {
+      setPsProgressUi('error', `失敗 (終了コード: ${data?.exitCode ?? res.status})`, elapsedMs);
+      el.psOutput.className = 'confirm-output is-error';
+      el.psOutput.textContent = combinedOutput || appState.psStreamBuffer || `実行失敗 (HTTP ${res.status})`;
+      showToast('PowerShell コマンドの実行に失敗しました');
+    }
+  } catch (err) {
+    const elapsedMs = Date.now() - appState.psStartedAt;
+    stopPsElapsedTimer();
+    if (detached) {
+      setPsProgressUi('success', '再起動コマンド送信済み（再接続待ち）', elapsedMs);
+      el.psOutput.className = 'confirm-output is-success';
+      el.psOutput.textContent = 'サーバー再起動のため接続が一時切断されました。数秒後に自動で再接続されます。';
+      showToast('再起動を実行しました（自動再接続します）');
+    } else {
+      setPsProgressUi('error', '通信エラー', elapsedMs);
+      el.psOutput.className = 'confirm-output is-error';
+      el.psOutput.textContent = err.message || '通信エラーが発生しました';
+      showToast(`実行エラー: ${err.message}`);
+    }
+  } finally {
+    stopPsElapsedTimer();
+    el.psConfirmRunBtn.disabled = false;
+    el.psConfirmRunBtn.dataset.running = 'false';
+    el.psConfirmRunBtn.textContent = '本当に実行する';
+    el.psConfirmBackBtn.disabled = false;
+    resetPsConfirmStep();
   }
 });
 

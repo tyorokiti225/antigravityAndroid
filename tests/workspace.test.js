@@ -9,6 +9,7 @@ import {
   listWorkspaces,
   openWorkspaceInIde,
   resolveSafeChildPath,
+  runPowerShellCommand,
   validateFolderName,
 } from '../src/workspace-manager.js';
 
@@ -76,6 +77,46 @@ test('gitPullWorkspace validates target folder and runs powershell git pull orig
     assert.equal(calls[0].cmd, 'powershell.exe');
     assert.deepEqual(calls[0].args, ['-NoProfile', '-NonInteractive', '-Command', 'git pull origin main']);
     assert.equal(calls[0].opts.cwd, tmpRoot);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('runPowerShellCommand streams progress events and supports detached restart commands on Windows', async () => {
+  await assert.rejects(() => runPowerShellCommand('', 'git status'), /フォルダ/);
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-ps-'));
+  try {
+    await assert.rejects(() => runPowerShellCommand(tmpRoot, '   '), /コマンド/);
+
+    const events = [];
+    const res = await runPowerShellCommand(tmpRoot, 'git status', {
+      platform: 'win32',
+      onEvent: (ev) => events.push(ev),
+      execRunner: async (cmd, args, opts) => {
+        assert.equal(cmd, 'powershell.exe');
+        assert.deepEqual(args, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'git status']);
+        assert.equal(opts.cwd, tmpRoot);
+        return { exitCode: 0, stdout: 'On branch main', stderr: '' };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.detached, false);
+    assert.equal(res.stdout, 'On branch main');
+    assert.ok(events.some((e) => e.phase === 'start'));
+    assert.ok(events.some((e) => e.phase === 'stdout' && e.chunk.includes('On branch main')));
+    assert.ok(events.some((e) => e.phase === 'done' && e.exitCode === 0));
+
+    const detachedCalls = [];
+    const detRes = await runPowerShellCommand(tmpRoot, '.\\stop-server.ps1\n.\\start-server.ps1', {
+      platform: 'win32',
+      detached: true,
+      execDetached: (cmd, args, opts) => detachedCalls.push({ cmd, args, opts }),
+    });
+    assert.equal(detRes.ok, true);
+    assert.equal(detRes.detached, true);
+    assert.equal(detachedCalls.length, 1);
+    assert.equal(detachedCalls[0].cmd, 'powershell.exe');
+    assert.ok(detachedCalls[0].args[4].includes('Start-Sleep -Milliseconds 500;'));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

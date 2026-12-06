@@ -241,3 +241,177 @@ export async function gitPullWorkspace(workspacePath, options = {}) {
     stderr: result.stderr || '',
   };
 }
+
+const MAX_PS_COMMAND_LENGTH = 4000;
+const MAX_PS_OUTPUT_LENGTH = 65536;
+
+/**
+ * Execute an arbitrary PowerShell command inside a target directory with live progress callbacks.
+ * Supports synchronous execution (streams stdout/stderr via onEvent) and detached background execution
+ * (useful for self-restart commands like `.\stop-server.ps1; .\start-server.ps1`).
+ * @param {string} targetDir
+ * @param {string} rawCommand
+ * @param {{
+ *   detached?: boolean,
+ *   timeoutMs?: number,
+ *   platform?: string,
+ *   skipFsCheck?: boolean,
+ *   onEvent?: (ev: { phase: string, chunk?: string, exitCode?: number, elapsedMs: number, message?: string }) => void,
+ *   execRunner?: (cmd: string, args: string[], opts: object) => Promise<{ exitCode: number, stdout: string, stderr: string }>,
+ *   execDetached?: (cmd: string, args: string[], opts: object) => void,
+ * }} [options]
+ */
+export async function runPowerShellCommand(targetDir, rawCommand, options = {}) {
+  if (typeof targetDir !== 'string' || !targetDir.trim()) {
+    throw new Error('実行対象のフォルダが指定されていません。');
+  }
+  if (typeof rawCommand !== 'string' || !rawCommand.trim()) {
+    throw new Error('実行する PowerShell コマンドを入力してください。');
+  }
+  const command = rawCommand.trim();
+  if (command.length > MAX_PS_COMMAND_LENGTH) {
+    throw new Error(`コマンドが長すぎます（最大 ${MAX_PS_COMMAND_LENGTH} 文字）。`);
+  }
+
+  const targetPath = targetDir.trim();
+  if (!options.skipFsCheck) {
+    if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isDirectory()) {
+      throw new Error(`対象フォルダが見つかりません: ${targetPath}`);
+    }
+  }
+
+  const startedAt = Date.now();
+  const emitEvent = (ev) => {
+    if (typeof options.onEvent === 'function') {
+      try {
+        options.onEvent({ ...ev, elapsedMs: Date.now() - startedAt });
+      } catch {}
+    }
+  };
+
+  const platform = options.platform || process.platform;
+  const isWin = platform === 'win32';
+  const detached = Boolean(options.detached);
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 60_000;
+
+  emitEvent({ phase: 'start', message: command });
+
+  if (detached) {
+    const cmd = isWin ? 'powershell.exe' : 'sh';
+    const detachedCommand = isWin ? `Start-Sleep -Milliseconds 500; ${command}` : `sleep 0.5; ${command}`;
+    const args = isWin
+      ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', detachedCommand]
+      : ['-c', detachedCommand];
+
+    if (typeof options.execDetached === 'function') {
+      options.execDetached(cmd, args, { cwd: targetPath });
+    } else {
+      const child = spawn(cmd, args, {
+        cwd: targetPath,
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.unref();
+    }
+
+    const msg =
+      'バックグラウンドで PowerShell コマンドを開始しました。サーバー再起動の場合は数秒後に自動再接続されます。';
+    emitEvent({ phase: 'done', exitCode: 0, message: msg });
+
+    return {
+      ok: true,
+      detached: true,
+      path: targetPath,
+      command,
+      shell: isWin ? 'powershell' : 'sh',
+      exitCode: 0,
+      elapsedMs: Date.now() - startedAt,
+      stdout: msg,
+      stderr: '',
+    };
+  }
+
+  const cmd = isWin ? 'powershell.exe' : 'sh';
+  const args = isWin
+    ? ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command]
+    : ['-c', command];
+
+  const run =
+    typeof options.execRunner === 'function'
+      ? options.execRunner
+      : (bin, binArgs, spawnOpts) =>
+          new Promise((resolve, reject) => {
+            const child = spawn(bin, binArgs, {
+              ...spawnOpts,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsHide: true,
+            });
+            let stdout = '';
+            let stderr = '';
+            let settled = false;
+            const timer = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              try {
+                child.kill();
+              } catch {}
+              const errMsg = `コマンドがタイムアウトしました (${Math.round(timeoutMs / 1000)}秒)。常駐・再起動コマンドはバックグラウンド実行を使用してください。`;
+              emitEvent({ phase: 'error', message: errMsg });
+              reject(new Error(errMsg));
+            }, timeoutMs);
+
+            child.stdout.on('data', (chunk) => {
+              const text = String(chunk);
+              if (stdout.length < MAX_PS_OUTPUT_LENGTH) {
+                stdout += text;
+              }
+              emitEvent({ phase: 'stdout', chunk: text });
+            });
+            child.stderr.on('data', (chunk) => {
+              const text = String(chunk);
+              if (stderr.length < MAX_PS_OUTPUT_LENGTH) {
+                stderr += text;
+              }
+              emitEvent({ phase: 'stderr', chunk: text });
+            });
+            child.on('error', (err) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              emitEvent({ phase: 'error', message: err?.message || String(err) });
+              reject(err);
+            });
+            child.on('close', (code) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              const exitCode = typeof code === 'number' ? code : 1;
+              emitEvent({ phase: 'done', exitCode });
+              resolve({
+                exitCode,
+                stdout: stdout.slice(0, MAX_PS_OUTPUT_LENGTH).trim(),
+                stderr: stderr.slice(0, MAX_PS_OUTPUT_LENGTH).trim(),
+              });
+            });
+          });
+
+  const result = await run(cmd, args, { cwd: targetPath });
+  if (typeof options.execRunner === 'function') {
+    if (result.stdout) emitEvent({ phase: 'stdout', chunk: result.stdout });
+    if (result.stderr) emitEvent({ phase: 'stderr', chunk: result.stderr });
+    emitEvent({ phase: 'done', exitCode: result.exitCode });
+  }
+
+  return {
+    ok: result.exitCode === 0,
+    detached: false,
+    path: targetPath,
+    command,
+    shell: isWin ? 'powershell' : 'sh',
+    exitCode: result.exitCode,
+    elapsedMs: Date.now() - startedAt,
+    stdout: result.stdout || '',
+    stderr: result.stderr || '',
+  };
+}

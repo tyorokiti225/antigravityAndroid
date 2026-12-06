@@ -6,11 +6,12 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
 import { loadConfig } from './config.js';
-import { createWorkspace, gitPullWorkspace, listWorkspaces, openWorkspaceInIde } from './workspace-manager.js';
+import { createWorkspace, gitPullWorkspace, listWorkspaces, openWorkspaceInIde, runPowerShellCommand } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
+const BRIDGE_ROOT_DIR = path.resolve(__dirname, '..');
 
 /**
  * Create the Express + WebSocket bridge server.
@@ -32,6 +33,7 @@ export function createAppServer(config, deps = {}) {
     createWorkspace: deps.workspaceManager?.createWorkspace || createWorkspace,
     openWorkspaceInIde: deps.workspaceManager?.openWorkspaceInIde || openWorkspaceInIde,
     gitPullWorkspace: deps.workspaceManager?.gitPullWorkspace || gitPullWorkspace,
+    runPowerShellCommand: deps.workspaceManager?.runPowerShellCommand || runPowerShellCommand,
   };
 
   function sendError(res, err, fallbackMsg) {
@@ -265,6 +267,32 @@ export function createAppServer(config, deps = {}) {
       res.status(result.ok ? 200 : 400).json(result);
     } catch (err) {
       sendError(res, err, 'Failed to run git pull origin main.');
+    }
+  });
+
+  app.post('/api/workspaces/powershell', auth.requireAuth, async (req, res) => {
+    try {
+      const command = req.body?.command;
+      const target = req.body?.target === 'bridge' ? 'bridge' : 'workspace';
+      const detached = Boolean(req.body?.detached);
+      const runId = typeof req.body?.runId === 'string' && req.body.runId.trim() ? req.body.runId.trim() : null;
+      const targetDir = target === 'bridge' ? BRIDGE_ROOT_DIR : bridge.getState().currentWorkspace;
+      if (!targetDir) {
+        res.status(400).json({ error: 'IDE で開いている開発フォルダが取得できていません。' });
+        return;
+      }
+      const result = await wsMgr.runPowerShellCommand(targetDir, command, {
+        detached,
+        onEvent: (ev) => {
+          broadcast({
+            type: 'ps_progress',
+            data: { runId, path: targetDir, ...ev },
+          });
+        },
+      });
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to run PowerShell command.');
     }
   });
 
