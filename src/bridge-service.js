@@ -44,6 +44,7 @@ function createEmptyState() {
     currentModel: null,
     currentWorkspace: null,
     usage: null,
+    promptQueue: [],
     isGenerating: false,
     actions: [],
     messages: [],
@@ -59,6 +60,7 @@ function hashStatePayload(state) {
     currentModel: state.currentModel,
     currentWorkspace: state.currentWorkspace,
     usage: state.usage,
+    promptQueue: state.promptQueue,
     isGenerating: state.isGenerating,
     actions: state.actions,
     messages: state.messages,
@@ -94,6 +96,8 @@ export class BridgeService extends EventEmitter {
     this.lastVersion = -1;
     this.lastHash = '';
     this.missCount = 0;
+    this.promptQueue = [];
+    this.queueDispatching = false;
     this.state = createEmptyState();
 
     this.cdp.on('status', (status) => {
@@ -207,6 +211,7 @@ export class BridgeService extends EventEmitter {
         currentModel: raw.currentModel ? String(raw.currentModel) : null,
         currentWorkspace: raw.currentWorkspace ? String(raw.currentWorkspace) : null,
         usage: this.state.usage || null,
+        promptQueue: this.promptQueue.map((q) => ({ ...q })),
         isGenerating: Boolean(raw.isGenerating),
         actions: Array.isArray(raw.actions)
           ? raw.actions.map((a) => ({
@@ -226,6 +231,7 @@ export class BridgeService extends EventEmitter {
         this.state = nextState;
         this.emit('state', this.state);
       }
+      this.maybeDispatchNextQueuedPrompt();
       return this.state;
     } catch {
       return this.state;
@@ -250,25 +256,21 @@ export class BridgeService extends EventEmitter {
     return this.getStatus();
   }
 
-  /**
-   * Inject a text prompt into the IDE chat input and trigger submission.
-   * @param {string} rawText
-   */
-  async sendMessage(rawText) {
-    if (this.cdp.state !== 'connected') {
-      throw new Error('Antigravity IDE is not connected via CDP.');
-    }
-    if (typeof rawText !== 'string') {
-      throw new Error('Message text must be a string.');
-    }
-    const text = rawText.trim();
-    if (!text) {
-      throw new Error('Message cannot be empty.');
-    }
-    if (text.length > MAX_MESSAGE_LENGTH) {
-      throw new Error(`Message exceeds maximum length (${MAX_MESSAGE_LENGTH} characters).`);
-    }
+  emitQueueState() {
+    const nextState = {
+      ...this.state,
+      promptQueue: this.promptQueue.map((q) => ({ ...q })),
+    };
+    this.state = nextState;
+    this.lastHash = hashStatePayload(nextState);
+    this.emit('state', this.state);
+  }
 
+  /**
+   * Immediately inject and submit a prompt to the IDE chat input.
+   * @param {string} text
+   */
+  async dispatchMessageNow(text) {
     const prep = await this.cdp.evaluate(buildPrepareInputScript());
     if (!prep || !prep.ok) {
       throw new Error(prep?.error || 'Could not locate chat input editor in IDE.');
@@ -314,8 +316,129 @@ export class BridgeService extends EventEmitter {
 
     return {
       ok: true,
+      queued: false,
       method: submitResult.method,
     };
+  }
+
+  /**
+   * Automatically dispatch the next queued prompt when IDE finishes generating and no actions block it.
+   */
+  maybeDispatchNextQueuedPrompt() {
+    if (
+      this.queueDispatching ||
+      this.cdp.state !== 'connected' ||
+      this.promptQueue.length === 0 ||
+      this.state.isGenerating ||
+      !this.state.hasInput ||
+      (Array.isArray(this.state.actions) && this.state.actions.length > 0)
+    ) {
+      return;
+    }
+
+    this.queueDispatching = true;
+    const nextItem = this.promptQueue.shift();
+    this.emitQueueState();
+
+    this.dispatchMessageNow(nextItem.text)
+      .catch(() => {
+        // Put the item back at the front so the user never loses their prompt
+        this.promptQueue.unshift(nextItem);
+        this.emitQueueState();
+      })
+      .finally(() => {
+        this.queueDispatching = false;
+      });
+  }
+
+  /**
+   * Inject a text prompt into the IDE chat input, or queue it if IDE is currently generating.
+   * @param {string} rawText
+   * @param {{ force?: boolean }} [options]
+   */
+  async sendMessage(rawText, { force = false } = {}) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    if (typeof rawText !== 'string') {
+      throw new Error('Message text must be a string.');
+    }
+    const text = rawText.trim();
+    if (!text) {
+      throw new Error('Message cannot be empty.');
+    }
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      throw new Error(`Message exceeds maximum length (${MAX_MESSAGE_LENGTH} characters).`);
+    }
+
+    if (!force && (this.state.isGenerating || this.promptQueue.length > 0)) {
+      const item = {
+        id: `q-${crypto.randomBytes(6).toString('hex')}`,
+        text,
+        createdAt: new Date().toISOString(),
+      };
+      this.promptQueue.push(item);
+      this.emitQueueState();
+      return {
+        ok: true,
+        queued: true,
+        item,
+        queueLength: this.promptQueue.length,
+      };
+    }
+
+    return this.dispatchMessageNow(text);
+  }
+
+  /**
+   * Remove a queued prompt by ID.
+   * @param {string} id
+   */
+  deleteQueuedPrompt(id) {
+    const targetId = String(id || '').trim();
+    const idx = this.promptQueue.findIndex((q) => q.id === targetId);
+    if (idx === -1) {
+      throw new Error('対象の順番待ちプロンプトが見つかりません。');
+    }
+    this.promptQueue.splice(idx, 1);
+    this.emitQueueState();
+    return { ok: true, id: targetId, queueLength: this.promptQueue.length };
+  }
+
+  /**
+   * Force-execute a queued prompt immediately (stopping current generation if needed).
+   * @param {string} id
+   */
+  async forceRunQueuedPrompt(id) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    const targetId = String(id || '').trim();
+    const idx = this.promptQueue.findIndex((q) => q.id === targetId);
+    if (idx === -1) {
+      throw new Error('対象の順番待ちプロンプトが見つかりません。');
+    }
+    const [item] = this.promptQueue.splice(idx, 1);
+    this.emitQueueState();
+
+    this.queueDispatching = true;
+    try {
+      const stopAct = Array.isArray(this.state.actions)
+        ? this.state.actions.find((a) => a.category === 'stop')
+        : null;
+      if (this.state.isGenerating && stopAct) {
+        await this.clickAction(stopAct.id, stopAct.label).catch(() => {});
+        await sleep(350);
+      }
+      const res = await this.dispatchMessageNow(item.text);
+      return { ...res, forced: true, id: targetId };
+    } catch (err) {
+      this.promptQueue.unshift(item);
+      this.emitQueueState();
+      throw err;
+    } finally {
+      this.queueDispatching = false;
+    }
   }
 
   /**

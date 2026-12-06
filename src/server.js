@@ -113,6 +113,28 @@ export function createAppServer(config, deps = {}) {
     }
   });
 
+  app.get('/api/queue', auth.requireAuth, (req, res) => {
+    res.json({ queue: bridge.getState().promptQueue || [] });
+  });
+
+  app.delete('/api/queue/:id', auth.requireAuth, (req, res) => {
+    try {
+      const result = bridge.deleteQueuedPrompt(req.params.id);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to delete queued prompt.');
+    }
+  });
+
+  app.post('/api/queue/:id/force', auth.requireAuth, async (req, res) => {
+    try {
+      const result = await bridge.forceRunQueuedPrompt(req.params.id);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to force-run queued prompt.');
+    }
+  });
+
   app.post('/api/action', auth.requireAuth, async (req, res) => {
     try {
       const { actionId, label } = req.body || {};
@@ -328,6 +350,9 @@ export function createAppServer(config, deps = {}) {
     express.static(PUBLIC_DIR, {
       index: 'index.html',
       etag: true,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'no-cache');
+      },
     })
   );
 

@@ -283,6 +283,67 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
     assert.equal(afterApprove.state.isGenerating, false);
     assert.equal(afterApprove.state.currentWorkspace, 'C:\\xampp\\htdocs\\antigravityanroid');
 
+    // 7.5. Prompt queue while generating: enqueue, delete, force-run, and auto-dispatch
+    mockCdp.setGenerating(true);
+    await waitFor(async () => {
+      const r = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookieHeader } });
+      const data = await r.json();
+      return data.state?.isGenerating === true ? data : null;
+    });
+
+    const q1Res = await fetch(`${baseUrl}/api/message`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ text: 'キュー1番目の指示' }),
+    });
+    const q1Data = await q1Res.json();
+    assert.equal(q1Data.queued, true);
+    assert.equal(q1Data.queueLength, 1);
+
+    const q2Res = await fetch(`${baseUrl}/api/message`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ text: 'キュー2番目の指示（削除対象）' }),
+    });
+    const q2Data = await q2Res.json();
+    assert.equal(q2Data.queued, true);
+    assert.equal(q2Data.queueLength, 2);
+
+    const q3Res = await fetch(`${baseUrl}/api/message`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ text: 'キュー3番目の指示（強制実行対象）' }),
+    });
+    const q3Data = await q3Res.json();
+    assert.equal(q3Data.queued, true);
+    assert.equal(q3Data.queueLength, 3);
+
+    // Delete 2nd queued prompt
+    const delQRes = await fetch(`${baseUrl}/api/queue/${encodeURIComponent(q2Data.item.id)}`, {
+      method: 'DELETE',
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(delQRes.status, 200);
+    const delQData = await delQRes.json();
+    assert.equal(delQData.queueLength, 2);
+
+    // Force-run 3rd queued prompt (clicks Stop and submits immediately)
+    const forceQRes = await fetch(`${baseUrl}/api/queue/${encodeURIComponent(q3Data.item.id)}/force`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(forceQRes.status, 200);
+    const forceQData = await forceQRes.json();
+    assert.equal(forceQData.forced, true);
+    assert.ok(mockCdp.getReceivedMessages().includes('キュー3番目の指示（強制実行対象）'));
+
+    // Finish generating & clear actions -> remaining 1st prompt auto-dispatches
+    mockCdp.setGenerating(false);
+    await waitFor(async () => {
+      return mockCdp.getReceivedMessages().includes('キュー1番目の指示');
+    }, 4000);
+    assert.ok(!mockCdp.getReceivedMessages().includes('キュー2番目の指示（削除対象）'));
+
     // 8. Workspaces & conversations endpoints
     const wsListRes = await fetch(`${baseUrl}/api/workspaces`, { headers: { Cookie: cookieHeader } });
     assert.equal(wsListRes.status, 200);

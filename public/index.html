@@ -57,10 +57,7 @@
           <button type="button" id="workspace-btn" class="icon-btn" title="開発フォルダ切替・作成">
             フォルダ
           </button>
-          <button type="button" id="git-pull-btn" class="icon-btn" title="PowerShell で git pull origin main を実行" disabled>
-            Pull
-          </button>
-          <button type="button" id="ps-btn" class="icon-btn" title="PowerShell コマンドを実行">
+          <button type="button" id="ps-btn" class="icon-btn" title="PowerShell コマンド実行 (git pull / 再起動など)">
             PS
           </button>
           <button type="button" id="history-btn" class="icon-btn" title="チャット履歴一覧">
@@ -132,6 +129,16 @@
 
       <section id="action-bar" class="action-bar" hidden aria-label="IDE アクション操作">
         <div id="action-buttons" class="action-buttons"></div>
+      </section>
+
+      <section id="queue-bar" class="queue-bar" hidden aria-label="順番待ちプロンプト">
+        <div class="queue-bar-inner">
+          <div class="queue-bar-head">
+            <span id="queue-count-label" class="queue-count-label">順番待ち (0)</span>
+            <span class="queue-hint">応答完了後に自動送信</span>
+          </div>
+          <div id="queue-list" class="queue-list"></div>
+        </div>
       </section>
 
       <footer class="composer-footer">
@@ -212,33 +219,6 @@
         </div>
         <div id="conversation-loading" class="model-loading" hidden>履歴一覧を取得中...</div>
         <div id="conversation-list" class="model-list"></div>
-      </div>
-    </div>
-
-    <div id="git-pull-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="git-pull-modal-title">
-      <div class="modal-sheet">
-        <div class="modal-header">
-          <h2 id="git-pull-modal-title">Git Pull の実行確認</h2>
-          <button type="button" id="git-pull-modal-close" class="icon-btn" aria-label="閉じる">閉じる</button>
-        </div>
-        <div class="confirm-body">
-          <p class="confirm-desc">
-            IDE で開いている開発フォルダに対して PowerShell で <code>git pull origin main</code> を実行してよろしいですか？
-          </p>
-          <div class="confirm-box">
-            <div class="confirm-box-label">対象フォルダ</div>
-            <div id="git-pull-target-path" class="confirm-box-value">未取得</div>
-          </div>
-          <div class="confirm-box">
-            <div class="confirm-box-label">実行コマンド (PowerShell)</div>
-            <div class="confirm-box-value"><code>git pull origin main</code></div>
-          </div>
-          <pre id="git-pull-output" class="confirm-output" hidden></pre>
-          <div class="confirm-actions">
-            <button type="button" id="git-pull-cancel-btn" class="ghost-btn">キャンセル</button>
-            <button type="button" id="git-pull-confirm-btn" class="primary-btn compact-primary">実行する</button>
-          </div>
-        </div>
       </div>
     </div>
 

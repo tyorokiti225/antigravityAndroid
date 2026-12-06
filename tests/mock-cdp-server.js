@@ -648,6 +648,8 @@ export function createMockCdpServer({ port = 0, host = '127.0.0.1', delayChatIfr
         html: `<p>拒否されました（<code>${escapeHtml(label)}</code>）。処理を中断しました。</p>`,
       });
     } else if (lower.includes('stop')) {
+      sendButton.disabled = false;
+      sendButton.removeAttribute('aria-disabled');
       setActions([]);
       addMessage({
         id: `msg-${Date.now()}-stopped`,
@@ -907,6 +909,17 @@ export function createMockCdpServer({ port = 0, host = '127.0.0.1', delayChatIfr
     getClickedActions: () => [...clickedActions],
     addMessage,
     setActions,
+    setGenerating: (active) => {
+      if (active) {
+        sendButton.disabled = true;
+        sendButton.setAttribute('aria-disabled', 'true');
+        setActions([{ label: 'Stop', testId: 'input-cancel-button' }]);
+      } else {
+        sendButton.disabled = false;
+        sendButton.removeAttribute('aria-disabled');
+        setActions([]);
+      }
+    },
     getMutationCount: () => mutationCounter,
     getNewConversationCount: () => newConvCount,
     enableChatIframe: () => {

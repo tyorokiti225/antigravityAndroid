@@ -20,7 +20,6 @@ const el = {
   statusText: document.getElementById('status-text'),
   targetTitle: document.getElementById('target-title'),
   workspaceBtn: document.getElementById('workspace-btn'),
-  gitPullBtn: document.getElementById('git-pull-btn'),
   psBtn: document.getElementById('ps-btn'),
   historyBtn: document.getElementById('history-btn'),
   viewModeBtn: document.getElementById('view-mode-btn'),
@@ -37,6 +36,9 @@ const el = {
 
   actionBar: document.getElementById('action-bar'),
   actionButtons: document.getElementById('action-buttons'),
+  queueBar: document.getElementById('queue-bar'),
+  queueCountLabel: document.getElementById('queue-count-label'),
+  queueList: document.getElementById('queue-list'),
 
   composerForm: document.getElementById('composer-form'),
   messageInput: document.getElementById('message-input'),
@@ -74,12 +76,6 @@ const el = {
   newConversationBtn: document.getElementById('new-conversation-btn'),
   conversationLoading: document.getElementById('conversation-loading'),
   conversationList: document.getElementById('conversation-list'),
-  gitPullModal: document.getElementById('git-pull-modal'),
-  gitPullModalClose: document.getElementById('git-pull-modal-close'),
-  gitPullTargetPath: document.getElementById('git-pull-target-path'),
-  gitPullOutput: document.getElementById('git-pull-output'),
-  gitPullCancelBtn: document.getElementById('git-pull-cancel-btn'),
-  gitPullConfirmBtn: document.getElementById('git-pull-confirm-btn'),
   psModal: document.getElementById('ps-modal'),
   psModalClose: document.getElementById('ps-modal-close'),
   psTargetPath: document.getElementById('ps-target-path'),
@@ -111,6 +107,7 @@ const appState = {
     currentModel: null,
     currentWorkspace: null,
     usage: null,
+    promptQueue: [],
     isGenerating: false,
     actions: [],
     messages: [],
@@ -235,8 +232,6 @@ function renderStatus() {
     el.statusText.textContent = 'IDE 未接続';
     el.targetTitle.textContent = status.lastError || 'CDP ポート 9000 を待機中';
   }
-  const canGitPull = status.state === 'connected' && Boolean(appState.bridgeState?.currentWorkspace);
-  el.gitPullBtn.disabled = !canGitPull;
   updateSendButtonState();
 }
 
@@ -485,12 +480,104 @@ function maybeAutoFetchUsage() {
   }
 }
 
+
+const FORCE_ARROW_SVG =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>';
+
+const TRASH_ICON_SVG =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>';
+
+function renderQueue() {
+  const queue = Array.isArray(appState.bridgeState?.promptQueue) ? appState.bridgeState.promptQueue : [];
+  const isGenerating = Boolean(appState.bridgeState?.isGenerating);
+
+  el.messageInput.placeholder = isGenerating
+    ? '思考中... 送信すると順番待ちに追加されます'
+    : 'IDE へ指示を送信...';
+  el.sendBtn.textContent = isGenerating || queue.length > 0 ? '予約' : '送信';
+
+  el.queueList.innerHTML = '';
+  if (queue.length === 0) {
+    el.queueBar.hidden = true;
+    return;
+  }
+
+  el.queueBar.hidden = false;
+  el.queueCountLabel.textContent = `順番待ち (${queue.length}件)`;
+
+  queue.forEach((item, idx) => {
+    const row = document.createElement('div');
+    row.className = 'queue-item';
+
+    const badge = document.createElement('span');
+    badge.className = 'queue-item-index';
+    badge.textContent = String(idx + 1);
+
+    const textEl = document.createElement('span');
+    textEl.className = 'queue-item-text';
+    textEl.textContent = item.text;
+    textEl.title = item.text;
+
+    const actionsWrap = document.createElement('div');
+    actionsWrap.className = 'queue-item-actions';
+
+    const forceBtn = document.createElement('button');
+    forceBtn.type = 'button';
+    forceBtn.className = 'queue-icon-btn force-btn';
+    forceBtn.title = '今すぐ強制実行';
+    forceBtn.setAttribute('aria-label', '今すぐ強制実行');
+    forceBtn.innerHTML = FORCE_ARROW_SVG;
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'queue-icon-btn delete-btn';
+    delBtn.title = '順番待ちから削除';
+    delBtn.setAttribute('aria-label', '順番待ちから削除');
+    delBtn.innerHTML = TRASH_ICON_SVG;
+
+    forceBtn.addEventListener('click', async () => {
+      forceBtn.disabled = true;
+      delBtn.disabled = true;
+      try {
+        await apiFetch(`/api/queue/${encodeURIComponent(item.id)}/force`, { method: 'POST' });
+        showToast('プロンプトを強制実行しました');
+      } catch (err) {
+        showToast(`強制実行失敗: ${err.message}`);
+        forceBtn.disabled = false;
+        delBtn.disabled = false;
+      }
+    });
+
+    delBtn.addEventListener('click', async () => {
+      forceBtn.disabled = true;
+      delBtn.disabled = true;
+      try {
+        await apiFetch(`/api/queue/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        showToast('順番待ちから削除しました');
+      } catch (err) {
+        showToast(`削除失敗: ${err.message}`);
+        forceBtn.disabled = false;
+        delBtn.disabled = false;
+      }
+    });
+
+    actionsWrap.appendChild(forceBtn);
+    actionsWrap.appendChild(delBtn);
+
+    row.appendChild(badge);
+    row.appendChild(textEl);
+    row.appendChild(actionsWrap);
+    el.queueList.appendChild(row);
+  });
+}
+
 function renderAll() {
   renderStatus();
   renderUsage();
   renderModelBar();
   renderMessages();
   renderActions();
+  renderQueue();
   maybeAutoFetchUsage();
 }
 
@@ -549,6 +636,7 @@ function connectWebSocket() {
         renderModelBar();
         renderMessages();
         renderActions();
+        renderQueue();
         maybeAutoFetchUsage();
       } else if (msg.type === 'ps_progress') {
         handlePsProgressEvent(msg.data);
@@ -677,11 +765,15 @@ el.composerForm.addEventListener('submit', async (e) => {
   autoResizeInput();
 
   try {
-    await apiFetch('/api/message', {
+    const res = await apiFetch('/api/message', {
       method: 'POST',
       body: JSON.stringify({ text }),
     });
-    scrollToBottom(true);
+    if (res && res.queued) {
+      showToast(`順番待ちに追加しました (${res.queueLength || 1}件目)`);
+    } else {
+      scrollToBottom(true);
+    }
   } catch (err) {
     el.messageInput.value = text;
     autoResizeInput();
@@ -1146,82 +1238,6 @@ el.newConversationBtn.addEventListener('click', async () => {
   }
 });
 
-// Git Pull confirmation modal
-function closeGitPullModal() {
-  if (el.gitPullConfirmBtn.disabled && el.gitPullConfirmBtn.dataset.running === 'true') {
-    return;
-  }
-  el.gitPullModal.hidden = true;
-}
-
-function openGitPullModal() {
-  const wsPath = appState.bridgeState?.currentWorkspace;
-  if (!wsPath) {
-    showToast('IDE で開いている開発フォルダが取得できていません');
-    return;
-  }
-  el.gitPullTargetPath.textContent = wsPath;
-  el.gitPullOutput.hidden = true;
-  el.gitPullOutput.textContent = '';
-  el.gitPullOutput.className = 'confirm-output';
-  el.gitPullConfirmBtn.disabled = false;
-  el.gitPullConfirmBtn.dataset.running = 'false';
-  el.gitPullConfirmBtn.textContent = '実行する';
-  el.gitPullCancelBtn.disabled = false;
-  el.gitPullModal.hidden = false;
-}
-
-el.gitPullBtn.addEventListener('click', openGitPullModal);
-el.gitPullModalClose.addEventListener('click', closeGitPullModal);
-el.gitPullCancelBtn.addEventListener('click', closeGitPullModal);
-el.gitPullModal.addEventListener('click', (e) => {
-  if (e.target === el.gitPullModal) closeGitPullModal();
-});
-
-el.gitPullConfirmBtn.addEventListener('click', async () => {
-  el.gitPullConfirmBtn.disabled = true;
-  el.gitPullConfirmBtn.dataset.running = 'true';
-  el.gitPullConfirmBtn.textContent = '実行中...';
-  el.gitPullCancelBtn.disabled = true;
-  el.gitPullOutput.hidden = false;
-  el.gitPullOutput.className = 'confirm-output';
-  el.gitPullOutput.textContent = 'PowerShell で git pull origin main を実行しています...';
-
-  try {
-    const res = await fetch('/api/workspaces/git-pull', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-    });
-    if (res.status === 401) {
-      el.gitPullConfirmBtn.dataset.running = 'false';
-      closeGitPullModal();
-      switchToLogin();
-      return;
-    }
-    const data = await res.json().catch(() => null);
-    const combinedOutput = [data?.stdout, data?.stderr, data?.error].filter(Boolean).join('\n').trim();
-    if (res.ok && data?.ok) {
-      el.gitPullOutput.className = 'confirm-output is-success';
-      el.gitPullOutput.textContent = combinedOutput || 'Already up to date.';
-      showToast('git pull origin main が完了しました');
-    } else {
-      el.gitPullOutput.className = 'confirm-output is-error';
-      el.gitPullOutput.textContent = combinedOutput || `実行失敗 (HTTP ${res.status})`;
-      showToast('git pull origin main に失敗しました');
-    }
-  } catch (err) {
-    el.gitPullOutput.className = 'confirm-output is-error';
-    el.gitPullOutput.textContent = err.message || '通信エラーが発生しました';
-    showToast(`実行エラー: ${err.message}`);
-  } finally {
-    el.gitPullConfirmBtn.disabled = false;
-    el.gitPullConfirmBtn.dataset.running = 'false';
-    el.gitPullConfirmBtn.textContent = '再実行';
-    el.gitPullCancelBtn.disabled = false;
-  }
-});
-
 // Arbitrary PowerShell command runner modal
 function getSelectedPsTarget() {
   const checked = el.psModal.querySelector('input[name="ps-target"]:checked');
@@ -1326,6 +1342,10 @@ function openPsModal() {
   el.psConfirmRunBtn.disabled = false;
   el.psConfirmRunBtn.dataset.running = 'false';
   el.psConfirmRunBtn.textContent = '本当に実行する';
+  if (!el.psCommandInput.value.trim()) {
+    el.psCommandInput.value = 'git pull origin main';
+    el.psDetachedCheckbox.checked = false;
+  }
   el.psModal.hidden = false;
   el.psCommandInput.focus();
 }
