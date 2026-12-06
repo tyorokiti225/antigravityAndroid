@@ -604,13 +604,21 @@ export class BridgeService extends EventEmitter {
           }
           openedDialogByUs = true;
 
-          for (let attempt = 0; attempt < 8; attempt++) {
-            await sleep(120);
+          for (let attempt = 0; attempt < 12; attempt++) {
+            await sleep(200);
             const readRes = await this.cdp.evaluate(buildReadUsageScript());
             if (readRes && readRes.ready) {
               parsed = readRes;
               break;
             }
+          }
+        }
+
+        // Fallback: if View Usage opened in another CDP target (e.g. workbench Settings tab or webview), scan other targets
+        if ((!parsed || !parsed.ready) && typeof this.cdp.listTargets === 'function') {
+          const otherParsed = await this.scanOtherTargetsForUsage().catch(() => null);
+          if (otherParsed && otherParsed.ready) {
+            parsed = otherParsed;
           }
         }
 
@@ -641,6 +649,51 @@ export class BridgeService extends EventEmitter {
         await this.closeModelMenuSafely();
       }
     });
+  }
+
+  /**
+   * Probe other CDP targets (workbench page, settings webview, etc.) for Usage/Quota DOM.
+   */
+  async scanOtherTargetsForUsage() {
+    const targets = await this.cdp.listTargets();
+    const currentId = this.cdp.targetInfo?.id || null;
+    const candidates = targets.filter(
+      (t) =>
+        t &&
+        t.id !== currentId &&
+        t.webSocketDebuggerUrl &&
+        !String(t.url || '').startsWith('devtools://') &&
+        (t.type === 'page' || t.type === 'iframe' || t.type === 'webview' || !t.type)
+    );
+
+    const script = buildReadUsageScript();
+    for (const t of candidates) {
+      const probe = new CdpClient({
+        cdpHost: this.config.cdpHost,
+        cdpPort: this.config.cdpPort,
+        requestTimeoutMs: 2500,
+      });
+      try {
+        await probe.openWebSocket(t.webSocketDebuggerUrl);
+        await probe.sendCommand('Runtime.enable');
+        await sleep(120);
+        const ctxIds = Array.from(probe.contexts.keys());
+        const evalTargets = ctxIds.length > 0 ? ctxIds : [undefined];
+        for (const ctxId of evalTargets) {
+          try {
+            const res = await probe.evaluate(script, { contextId: ctxId });
+            if (res && res.ready) {
+              return res;
+            }
+          } catch {}
+        }
+      } catch {
+        // Ignore unreachable targets
+      } finally {
+        probe.close();
+      }
+    }
+    return null;
   }
 
   async listConversations() {

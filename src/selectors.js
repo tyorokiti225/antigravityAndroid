@@ -152,10 +152,12 @@ export const SELECTORS = {
   ],
   usageContainers: [
     '[role="dialog"]',
-    '[data-testid*="usage-modal" i]',
-    '[data-testid*="usage-dialog" i]',
-    '[data-testid*="usage-panel" i]',
+    '[role="alertdialog"]',
+    '[data-testid*="usage" i]',
+    '[data-testid*="quota" i]',
     '[aria-label*="Usage" i]',
+    '[aria-label*="Quota" i]',
+    '[data-radix-popper-content-wrapper]',
   ],
   usageCloseButtons: [
     '[role="dialog"] button[aria-label*="Close" i]',
@@ -1331,6 +1333,14 @@ export function buildReadUsageScript() {
       return allLines.slice(startIdx, endIdx);
     };
 
+    const hasUsageKeywords = (txt, el) => {
+      if (!txt) return false;
+      const lower = txt.toLowerCase();
+      const hasNum = lower.includes('%') || Boolean(el && el.querySelector && el.querySelector('[role="progressbar"][aria-valuenow]'));
+      if (!hasNum) return false;
+      return /(usage|quota|limit|remaining|weekly|five hour|5[- ]?hour|hourly|使用量|上限|残り)/i.test(lower);
+    };
+
     const findUsageRoot = () => {
       const candidates = [];
       for (const sel of CFG.usageContainers) {
@@ -1343,13 +1353,15 @@ export function buildReadUsageScript() {
       }
       for (const el of candidates) {
         const txt = (el.innerText || el.textContent || '').trim();
-        if (!txt) continue;
-        const lower = txt.toLowerCase();
-        if (
-          (lower.includes('%') || el.querySelector('[role="progressbar"][aria-valuenow]')) &&
-          /(usage|quota|limit|remaining|weekly|five hour|5[- ]?hour|使用量|上限)/i.test(lower)
-        ) {
+        if (hasUsageKeywords(txt, el)) {
           return el;
+        }
+      }
+      // Fallback: check full document.body in case Usage opens as an inline view/route without role="dialog"
+      if (document.body) {
+        const bodyTxt = (document.body.innerText || document.body.textContent || '').trim();
+        if (hasUsageKeywords(bodyTxt, document.body)) {
+          return document.body;
         }
       }
       return null;
