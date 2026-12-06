@@ -1865,3 +1865,136 @@ body {
     font-size: 12px;
   }
 }
+
+/* Centered Confirmation Dialog & Prominent PS Result Log */
+.ps-sheet {
+  max-height: 88dvh;
+}
+
+.modal-backdrop.modal-center {
+  z-index: 60;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(2, 6, 23, 0.82);
+  backdrop-filter: blur(4px);
+}
+
+.modal-dialog-card {
+  width: 100%;
+  max-width: 440px;
+  max-height: 85dvh;
+  overflow-y: auto;
+  background: var(--bg-secondary);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  border-radius: 18px;
+  padding: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.confirm-dialog-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.confirm-dialog-head h2 {
+  margin: 0;
+  font-size: 1.05rem;
+  color: #fef3c7;
+}
+
+.confirm-dialog-badge {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
+  font-weight: 800;
+  font-size: 0.95rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.confirm-dialog-lead {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.confirm-dialog-cmd {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.84rem;
+  color: #93c5fd;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ps-result-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--accent);
+  background: rgba(15, 23, 42, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.ps-result-card.is-success {
+  border-color: #22c55e;
+  background: rgba(20, 83, 45, 0.22);
+}
+
+.ps-result-card.is-error {
+  border-color: #ef4444;
+  background: rgba(127, 29, 29, 0.24);
+}
+
+.ps-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ps-result-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ps-result-output {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: #020617;
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-height: 240px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.ps-result-card.is-success .ps-result-output {
+  color: #dcfce7;
+}
+
+.ps-result-card.is-error .ps-result-output {
+  color: #fee2e2;
+}

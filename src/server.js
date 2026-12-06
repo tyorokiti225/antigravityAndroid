@@ -100,6 +100,7 @@ export function createAppServer(config, deps = {}) {
     res.json({
       status: bridge.getStatus(),
       state: bridge.getState(),
+      bridgeRoot: BRIDGE_ROOT_DIR,
     });
   });
 

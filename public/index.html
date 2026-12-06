@@ -268,12 +268,29 @@
     </div>
 
     <div id="ps-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="ps-modal-title">
-      <div class="modal-sheet">
+      <div class="modal-sheet ps-sheet">
         <div class="modal-header">
           <h2 id="ps-modal-title">PowerShell コマンド実行</h2>
           <button type="button" id="ps-modal-close" class="icon-btn" aria-label="閉じる">閉じる</button>
         </div>
-        <div class="confirm-body">
+        <div id="ps-body" class="confirm-body">
+          <div id="ps-result-card" class="ps-result-card" hidden>
+            <div class="ps-result-head">
+              <span class="ps-progress-status">
+                <span id="ps-progress-dot" class="pulse-dot" aria-hidden="true"></span>
+                <span id="ps-progress-label">実行中...</span>
+              </span>
+              <div class="ps-result-head-right">
+                <span id="ps-progress-elapsed" class="ps-progress-elapsed">0.0秒</span>
+                <button type="button" id="ps-output-copy-btn" class="icon-btn compact">コピー</button>
+              </div>
+            </div>
+            <div class="ps-progress-track" aria-hidden="true">
+              <div id="ps-progress-bar" class="ps-progress-bar indeterminate"></div>
+            </div>
+            <pre id="ps-output" class="ps-result-output"></pre>
+          </div>
+
           <div class="ps-target-row" role="radiogroup" aria-label="実行フォルダ選択">
             <label class="ps-radio-chip">
               <input type="radio" name="ps-target" value="workspace" checked />
@@ -289,9 +306,18 @@
             <div id="ps-target-path" class="confirm-box-value">未取得</div>
           </div>
           <div class="ps-presets" aria-label="よく使うコマンド">
-            <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="git status" data-detached="false">git status</button>
             <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="git pull origin main" data-detached="false">git pull</button>
+            <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="git status" data-detached="false">git status</button>
             <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="npm test" data-detached="false">npm test</button>
+            <button
+              type="button"
+              class="effort-chip-btn ps-preset-btn"
+              data-cmd="git pull origin main&#10;.\stop-server.ps1&#10;.\start-server.ps1"
+              data-detached="true"
+              data-target="bridge"
+            >
+              ブリッジ更新＆再起動
+            </button>
             <button
               type="button"
               class="effort-chip-btn ps-preset-btn"
@@ -307,38 +333,43 @@
             id="ps-command-input"
             class="ps-command-input"
             rows="3"
-            placeholder="例: .\stop-server.ps1&#10;.\start-server.ps1"
+            placeholder="例: git pull origin main"
             spellcheck="false"
           ></textarea>
           <label class="ps-checkbox-row">
             <input type="checkbox" id="ps-detached-checkbox" />
             <span>バックグラウンドで実行（サーバー再起動・常駐起動向け）</span>
           </label>
-          <div id="ps-confirm-box" class="ps-confirm-banner" hidden>
-            <div class="ps-confirm-title">本当にこのコマンドを実行してよろしいですか？</div>
-            <div id="ps-confirm-summary" class="ps-confirm-summary"></div>
-            <div class="confirm-actions">
-              <button type="button" id="ps-confirm-back-btn" class="ghost-btn">戻る</button>
-              <button type="button" id="ps-confirm-run-btn" class="primary-btn compact-primary">本当に実行する</button>
-            </div>
+          <div class="confirm-actions">
+            <button type="button" id="ps-cancel-btn" class="ghost-btn">閉じる</button>
+            <button type="button" id="ps-review-btn" class="primary-btn compact-primary">実行確認へ</button>
           </div>
-          <div id="ps-progress-wrap" class="ps-progress-wrap" hidden>
-            <div class="ps-progress-head">
-              <span class="ps-progress-status">
-                <span id="ps-progress-dot" class="pulse-dot" aria-hidden="true"></span>
-                <span id="ps-progress-label">実行中...</span>
-              </span>
-              <span id="ps-progress-elapsed" class="ps-progress-elapsed">0.0秒</span>
-            </div>
-            <div class="ps-progress-track" aria-hidden="true">
-              <div id="ps-progress-bar" class="ps-progress-bar indeterminate"></div>
-            </div>
-          </div>
-          <pre id="ps-output" class="confirm-output" hidden></pre>
-          <div id="ps-initial-actions" class="confirm-actions">
-            <button type="button" id="ps-cancel-btn" class="ghost-btn">キャンセル</button>
-            <button type="button" id="ps-review-btn" class="primary-btn compact-primary">確認へ進む</button>
-          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="ps-confirm-modal" class="modal-backdrop modal-center" hidden role="alertdialog" aria-modal="true" aria-labelledby="ps-confirm-modal-title">
+      <div class="modal-dialog-card">
+        <div class="confirm-dialog-head">
+          <span class="confirm-dialog-badge" aria-hidden="true">!</span>
+          <h2 id="ps-confirm-modal-title">コマンドを実行しますか？</h2>
+        </div>
+        <p class="confirm-dialog-lead">以下の内容で PowerShell コマンドを実行してよろしいですか？</p>
+        <div class="confirm-box">
+          <div class="confirm-box-label">対象フォルダ</div>
+          <div id="ps-confirm-dir" class="confirm-box-value"></div>
+        </div>
+        <div class="confirm-box">
+          <div class="confirm-box-label">実行モード</div>
+          <div id="ps-confirm-mode" class="confirm-box-value"></div>
+        </div>
+        <div class="confirm-box">
+          <div class="confirm-box-label">実行コマンド</div>
+          <pre id="ps-confirm-cmd" class="confirm-dialog-cmd"></pre>
+        </div>
+        <div class="confirm-actions">
+          <button type="button" id="ps-confirm-back-btn" class="ghost-btn">キャンセル</button>
+          <button type="button" id="ps-confirm-run-btn" class="primary-btn compact-primary">実行する</button>
         </div>
       </div>
     </div>
