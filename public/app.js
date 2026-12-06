@@ -1862,7 +1862,7 @@ el.psModal.querySelectorAll('.ps-preset-btn').forEach((btn) => {
 
 el.psCommandInput.addEventListener('input', () => {
   const val = el.psCommandInput.value || '';
-  if (/stop-server\.ps1|start-server\.ps1|run-bridge-daemon\.ps1/i.test(val)) {
+  if (/restart-server\.ps1|stop-server\.ps1|start-server\.ps1|run-bridge-daemon\.ps1/i.test(val)) {
     el.psDetachedCheckbox.checked = true;
   }
 });
