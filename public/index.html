@@ -148,9 +148,14 @@
             <span id="current-model-label" class="current-model-label">未取得</span>
             <span class="model-caret" aria-hidden="true">▾</span>
           </button>
-          <button type="button" id="view-mode-btn" class="icon-btn compact" title="表示モード切替">
-            原文
-          </button>
+          <div class="model-bar-right">
+            <button type="button" id="notify-toggle-btn" class="icon-btn compact" title="承認待ち・応答完了の通知 ON/OFF">
+              通知 OFF
+            </button>
+            <button type="button" id="view-mode-btn" class="icon-btn compact" title="表示モード切替">
+              原文
+            </button>
+          </div>
         </div>
         <form id="composer-form" class="composer-form">
           <textarea
@@ -199,8 +204,20 @@
             <div class="file-nav-bar">
               <button type="button" id="file-up-btn" class="icon-btn compact" disabled>← 上へ</button>
               <div id="file-current-path" class="file-current-path">/</div>
+              <button type="button" id="file-new-btn" class="icon-btn compact primary-chip" title="このフォルダに新規ファイルを作成">＋新規</button>
               <button type="button" id="file-refresh-btn" class="icon-btn compact" title="再読み込み">更新</button>
             </div>
+            <form id="file-create-form" class="workspace-create-form" hidden>
+              <input
+                id="file-new-name"
+                type="text"
+                placeholder="新規ファイル名 (例: memo.txt)"
+                aria-label="新規ファイル名"
+                required
+              />
+              <button type="submit" id="file-create-submit" class="icon-btn primary-chip">作成</button>
+              <button type="button" id="file-create-cancel" class="icon-btn compact">×</button>
+            </form>
             <input
               id="file-search-input"
               type="search"
@@ -325,6 +342,7 @@
           <div class="ps-presets" aria-label="よく使うコマンド">
             <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="git pull origin main" data-detached="false">git pull</button>
             <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="git status" data-detached="false">git status</button>
+            <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="git diff --stat" data-detached="false">git diff</button>
             <button type="button" class="effort-chip-btn ps-preset-btn" data-cmd="npm test" data-detached="false">npm test</button>
             <button
               type="button"

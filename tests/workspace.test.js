@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   createWorkspace,
+  createWorkspaceFile,
   gitPullWorkspace,
   listWorkspaceFiles,
   listWorkspaces,
@@ -156,6 +157,21 @@ test('listWorkspaceFiles and readWorkspaceFile browse safely, reject traversal, 
 
     assert.throws(() => listWorkspaceFiles(tmpWs, '../outside'), /許可されていません/);
     assert.throws(() => readWorkspaceFile(tmpWs, '../../etc/passwd'), /許可されていません/);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
+  }
+});
+
+test('createWorkspaceFile creates a new file safely and rejects duplicates or traversal', () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-newfile-'));
+  try {
+    const created = createWorkspaceFile(tmpWs, 'notes.txt', 'hello');
+    assert.equal(created.ok, true);
+    assert.equal(created.name, 'notes.txt');
+    assert.equal(readWorkspaceFile(tmpWs, 'notes.txt').content, 'hello');
+
+    assert.throws(() => createWorkspaceFile(tmpWs, 'notes.txt', ''), /既に存在/);
+    assert.throws(() => createWorkspaceFile(tmpWs, '../evil.txt', ''), /許可されていません/);
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }

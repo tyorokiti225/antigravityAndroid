@@ -1,4 +1,4 @@
-const CACHE_NAME = 'ag-mobile-v10';
+const CACHE_NAME = 'ag-mobile-v11';
 const STATIC_ASSETS = [
   '/',
   '/index.html',

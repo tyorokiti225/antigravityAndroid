@@ -2063,3 +2063,10 @@ body {
     justify-content: flex-end;
   }
 }
+
+.model-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}

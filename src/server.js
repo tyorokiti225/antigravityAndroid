@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
 import { loadConfig } from './config.js';
-import { createWorkspace, gitPullWorkspace, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
+import { createWorkspace, createWorkspaceFile, gitPullWorkspace, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,6 +37,7 @@ export function createAppServer(config, deps = {}) {
     listWorkspaceFiles: deps.workspaceManager?.listWorkspaceFiles || listWorkspaceFiles,
     readWorkspaceFile: deps.workspaceManager?.readWorkspaceFile || readWorkspaceFile,
     writeWorkspaceFile: deps.workspaceManager?.writeWorkspaceFile || writeWorkspaceFile,
+    createWorkspaceFile: deps.workspaceManager?.createWorkspaceFile || createWorkspaceFile,
   };
 
   function sendError(res, err, fallbackMsg) {
@@ -309,6 +310,22 @@ export function createAppServer(config, deps = {}) {
       res.json(result);
     } catch (err) {
       sendError(res, err, 'Failed to read workspace file.');
+    }
+  });
+
+  app.post('/api/workspaces/file', auth.requireAuth, (req, res) => {
+    try {
+      const currentWorkspace = bridge.getState().currentWorkspace;
+      if (!currentWorkspace) {
+        res.status(400).json({ error: 'IDE で開いている開発フォルダが取得できていません。' });
+        return;
+      }
+      const relPath = typeof req.body?.path === 'string' ? req.body.path : '';
+      const content = typeof req.body?.content === 'string' ? req.body.content : '';
+      const result = wsMgr.createWorkspaceFile(currentWorkspace, relPath, content);
+      res.status(201).json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to create workspace file.');
     }
   });
 

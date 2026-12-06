@@ -23,6 +23,7 @@ const el = {
   psBtn: document.getElementById('ps-btn'),
   historyBtn: document.getElementById('history-btn'),
   viewModeBtn: document.getElementById('view-mode-btn'),
+  notifyToggleBtn: document.getElementById('notify-toggle-btn'),
   reconnectBtn: document.getElementById('reconnect-btn'),
   logoutBtn: document.getElementById('logout-btn'),
 
@@ -78,6 +79,11 @@ const el = {
   fileBrowserView: document.getElementById('file-browser-view'),
   fileUpBtn: document.getElementById('file-up-btn'),
   fileCurrentPath: document.getElementById('file-current-path'),
+  fileNewBtn: document.getElementById('file-new-btn'),
+  fileCreateForm: document.getElementById('file-create-form'),
+  fileNewName: document.getElementById('file-new-name'),
+  fileCreateSubmit: document.getElementById('file-create-submit'),
+  fileCreateCancel: document.getElementById('file-create-cancel'),
   fileRefreshBtn: document.getElementById('file-refresh-btn'),
   fileSearchInput: document.getElementById('file-search-input'),
   fileLoading: document.getElementById('file-loading'),
@@ -161,6 +167,9 @@ const appState = {
   sending: false,
   usageLoading: false,
   usageAutoFetched: false,
+  notifyEnabled: false,
+  prevGenerating: false,
+  prevApprovalSig: '',
   activePsRunId: null,
   psElapsedTimer: null,
   psStartedAt: 0,
@@ -252,6 +261,55 @@ function enhanceCodeBlocks(root) {
     wrapper.appendChild(copyBtn);
     wrapper.appendChild(pre);
   }
+}
+
+
+function loadNotifyPreference() {
+  try {
+    appState.notifyEnabled = localStorage.getItem('ag_notify_enabled') === '1';
+  } catch {
+    appState.notifyEnabled = false;
+  }
+  renderNotifyButton();
+}
+
+function renderNotifyButton() {
+  el.notifyToggleBtn.classList.toggle('active', appState.notifyEnabled);
+  el.notifyToggleBtn.textContent = appState.notifyEnabled ? '通知 ON' : '通知 OFF';
+}
+
+function fireUserNotification(title, body, vibratePattern) {
+  if (!appState.notifyEnabled) return;
+  try {
+    if (navigator.vibrate) {
+      navigator.vibrate(vibratePattern);
+    }
+  } catch {}
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body, icon: '/icon.svg', tag: 'ag-bridge-alert' });
+    }
+  } catch {}
+}
+
+function checkStateNotifications(nextState) {
+  const isGen = Boolean(nextState?.isGenerating);
+  const actions = Array.isArray(nextState?.actions) ? nextState.actions : [];
+  const approvalActions = actions.filter((a) => a.category === 'approve' || a.category === 'reject');
+  const approvalSig = approvalActions.map((a) => a.label).join('|');
+
+  if (approvalSig && approvalSig !== appState.prevApprovalSig) {
+    fireUserNotification(
+      'Antigravity: 承認待ち',
+      `操作が必要です: ${approvalActions.map((a) => localizeActionLabel(a.label)).join(' / ')}`,
+      [120, 60, 120]
+    );
+  } else if (appState.prevGenerating && !isGen && approvalActions.length === 0) {
+    fireUserNotification('Antigravity: 応答完了', 'プロンプトの処理が完了しました。', 100);
+  }
+
+  appState.prevGenerating = isGen;
+  appState.prevApprovalSig = approvalSig;
 }
 
 function renderStatus() {
@@ -667,6 +725,7 @@ function connectWebSocket() {
         renderMessages();
         maybeAutoFetchUsage();
       } else if (msg.type === 'state') {
+        checkStateNotifications(msg.data);
         appState.bridgeState = msg.data;
         renderStatus();
         renderUsage();
@@ -761,6 +820,25 @@ el.reconnectBtn.addEventListener('click', async () => {
   } finally {
     el.reconnectBtn.disabled = false;
   }
+});
+
+el.notifyToggleBtn.addEventListener('click', async () => {
+  if (!appState.notifyEnabled) {
+    if ('Notification' in window && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {}
+    }
+    appState.notifyEnabled = true;
+    showToast('承認待ち・応答完了の通知を ON にしました');
+  } else {
+    appState.notifyEnabled = false;
+    showToast('通知を OFF にしました');
+  }
+  try {
+    localStorage.setItem('ag_notify_enabled', appState.notifyEnabled ? '1' : '0');
+  } catch {}
+  renderNotifyButton();
 });
 
 el.viewModeBtn.addEventListener('click', () => {
@@ -1406,6 +1484,45 @@ el.fileUpBtn.addEventListener('click', () => {
     loadWorkspaceFiles(appState.fileBrowser.parentPath);
   }
 });
+el.fileNewBtn.addEventListener('click', () => {
+  if (!appState.bridgeState?.currentWorkspace) {
+    showToast('IDE で開いている開発フォルダが未取得です');
+    return;
+  }
+  el.fileCreateForm.hidden = !el.fileCreateForm.hidden;
+  if (!el.fileCreateForm.hidden) {
+    el.fileNewName.value = '';
+    el.fileNewName.focus();
+  }
+});
+el.fileCreateCancel.addEventListener('click', () => {
+  el.fileCreateForm.hidden = true;
+});
+el.fileCreateForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const fileName = el.fileNewName.value.trim();
+  if (!fileName) return;
+  const relPath = appState.fileBrowser.currentPath
+    ? `${appState.fileBrowser.currentPath}/${fileName}`
+    : fileName;
+  el.fileCreateSubmit.disabled = true;
+  try {
+    const created = await apiFetch('/api/workspaces/file', {
+      method: 'POST',
+      body: JSON.stringify({ path: relPath, content: '' }),
+    });
+    el.fileCreateForm.hidden = true;
+    el.fileNewName.value = '';
+    showToast(`ファイルを作成しました: ${created.name}`);
+    await loadWorkspaceFiles(appState.fileBrowser.currentPath || '');
+    await openWorkspaceFileViewer(created.path);
+    setFileEditMode(true);
+  } catch (err) {
+    showToast(`作成失敗: ${err.message}`);
+  } finally {
+    el.fileCreateSubmit.disabled = false;
+  }
+});
 el.fileRefreshBtn.addEventListener('click', () => {
   loadWorkspaceFiles(appState.fileBrowser.currentPath || '');
 });
@@ -1883,6 +2000,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 async function bootstrap() {
+  loadNotifyPreference();
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('/sw.js').catch(() => {});
   }

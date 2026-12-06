@@ -94,6 +94,14 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
           lineCount: 2,
           content: 'hello\nworld',
         }),
+        createWorkspaceFile: (_wsPath, relPath, content) => ({
+          ok: true,
+          name: path.basename(relPath),
+          path: relPath,
+          size: Buffer.byteLength(String(content || ''), 'utf8'),
+          updatedAt: new Date().toISOString(),
+          lineCount: content ? String(content).split(/\r?\n/).length : 0,
+        }),
       },
     }
   );
@@ -391,6 +399,16 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
     const fileReadData = await fileReadRes.json();
     assert.equal(fileReadData.content, 'hello\nworld');
     assert.equal(fileReadData.lineCount, 2);
+
+    const fileCreateRes = await fetch(`${baseUrl}/api/workspaces/file`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ path: 'new-memo.txt', content: 'hi' }),
+    });
+    assert.equal(fileCreateRes.status, 201);
+    const fileCreateData = await fileCreateRes.json();
+    assert.equal(fileCreateData.ok, true);
+    assert.equal(fileCreateData.name, 'new-memo.txt');
 
     const gitPullRes = await fetch(`${baseUrl}/api/workspaces/git-pull`, {
       method: 'POST',

@@ -593,3 +593,40 @@ export function writeWorkspaceFile(workspaceDir, rawRelPath, content) {
     lineCount,
   };
 }
+
+/**
+ * Create a new text file inside the workspace (fails if it already exists).
+ * @param {string} workspaceDir
+ * @param {string} rawRelPath
+ * @param {string} [initialContent='']
+ */
+export function createWorkspaceFile(workspaceDir, rawRelPath, initialContent = '') {
+  const { relPath, fullPath } = resolveSafeWorkspaceEntry(workspaceDir, rawRelPath);
+  if (!relPath) {
+    throw new Error('作成するファイル名を入力してください。');
+  }
+  const baseName = path.basename(fullPath);
+  validateFolderName(baseName);
+
+  if (fs.existsSync(fullPath)) {
+    throw new Error(`同名のファイルまたはフォルダが既に存在します: ${relPath}`);
+  }
+  const parentDir = path.dirname(fullPath);
+  if (!fs.existsSync(parentDir) || !fs.statSync(parentDir).isDirectory()) {
+    throw new Error('親フォルダが存在しません。');
+  }
+
+  const content = typeof initialContent === 'string' ? initialContent : '';
+  fs.writeFileSync(fullPath, content, 'utf8');
+  const st = fs.statSync(fullPath);
+  const lineCount = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+
+  return {
+    ok: true,
+    name: baseName,
+    path: relPath,
+    size: st.size,
+    updatedAt: st.mtime.toISOString(),
+    lineCount,
+  };
+}
