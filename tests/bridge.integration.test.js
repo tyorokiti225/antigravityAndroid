@@ -75,6 +75,25 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
             stderr: '',
           };
         },
+        listWorkspaceFiles: (wsPath, relPath) => ({
+          root: wsPath,
+          currentPath: relPath || '',
+          parentPath: relPath ? '' : null,
+          entries: [
+            { name: 'src', path: 'src', type: 'dir', size: 0, updatedAt: null },
+            { name: 'README.md', path: 'README.md', type: 'file', size: 12, updatedAt: null },
+          ],
+        }),
+        readWorkspaceFile: (_wsPath, relPath) => ({
+          name: path.basename(relPath),
+          path: relPath,
+          size: 12,
+          updatedAt: null,
+          isBinary: false,
+          truncated: false,
+          lineCount: 2,
+          content: 'hello\nworld',
+        }),
       },
     }
   );
@@ -358,6 +377,20 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
     assert.equal(wsCreateRes.status, 200);
     assert.equal(fs.existsSync(path.join(tmpWsRoot, 'proj-b')), true);
     assert.equal(openedCalls.at(-1)?.name, 'proj-b');
+
+    const filesRes = await fetch(`${baseUrl}/api/workspaces/files`, { headers: { Cookie: cookieHeader } });
+    assert.equal(filesRes.status, 200);
+    const filesData = await filesRes.json();
+    assert.equal(filesData.entries[0].name, 'src');
+    assert.equal(filesData.entries[1].name, 'README.md');
+
+    const fileReadRes = await fetch(`${baseUrl}/api/workspaces/file?path=README.md`, {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(fileReadRes.status, 200);
+    const fileReadData = await fileReadRes.json();
+    assert.equal(fileReadData.content, 'hello\nworld');
+    assert.equal(fileReadData.lineCount, 2);
 
     const gitPullRes = await fetch(`${baseUrl}/api/workspaces/git-pull`, {
       method: 'POST',

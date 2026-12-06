@@ -71,6 +71,25 @@ const el = {
   workspaceSearchInput: document.getElementById('workspace-search-input'),
   workspaceLoading: document.getElementById('workspace-loading'),
   workspaceList: document.getElementById('workspace-list'),
+  wsTabFiles: document.getElementById('ws-tab-files'),
+  wsTabFolders: document.getElementById('ws-tab-folders'),
+  wsPanelFiles: document.getElementById('ws-panel-files'),
+  wsPanelFolders: document.getElementById('ws-panel-folders'),
+  fileBrowserView: document.getElementById('file-browser-view'),
+  fileUpBtn: document.getElementById('file-up-btn'),
+  fileCurrentPath: document.getElementById('file-current-path'),
+  fileRefreshBtn: document.getElementById('file-refresh-btn'),
+  fileSearchInput: document.getElementById('file-search-input'),
+  fileLoading: document.getElementById('file-loading'),
+  fileList: document.getElementById('file-list'),
+  fileViewerView: document.getElementById('file-viewer-view'),
+  fileBackBtn: document.getElementById('file-back-btn'),
+  fileViewerPath: document.getElementById('file-viewer-path'),
+  fileViewerStats: document.getElementById('file-viewer-stats'),
+  fileCopyBtn: document.getElementById('file-copy-btn'),
+  fileViewerNotice: document.getElementById('file-viewer-notice'),
+  fileViewerLoading: document.getElementById('file-viewer-loading'),
+  fileViewerCode: document.getElementById('file-viewer-code'),
   conversationModal: document.getElementById('conversation-modal'),
   conversationModalClose: document.getElementById('conversation-modal-close'),
   newConversationBtn: document.getElementById('new-conversation-btn'),
@@ -117,6 +136,13 @@ const appState = {
     root: '',
     currentWorkspace: null,
     folders: [],
+  },
+  fileBrowser: {
+    activeTab: 'files', // 'files' | 'folders'
+    currentPath: '',
+    parentPath: null,
+    entries: [],
+    viewingFile: null,
   },
   ws: null,
   wsReconnectDelay: 1000,
@@ -1105,21 +1131,207 @@ function renderWorkspaceList() {
   }
 }
 
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function switchWorkspaceTab(tab) {
+  appState.fileBrowser.activeTab = tab;
+  const isFiles = tab === 'files';
+  el.wsTabFiles.classList.toggle('active', isFiles);
+  el.wsTabFiles.setAttribute('aria-selected', String(isFiles));
+  el.wsTabFolders.classList.toggle('active', !isFiles);
+  el.wsTabFolders.setAttribute('aria-selected', String(!isFiles));
+  el.wsPanelFiles.hidden = !isFiles;
+  el.wsPanelFolders.hidden = isFiles;
+
+  if (isFiles) {
+    el.workspaceRootLabel.textContent =
+      appState.bridgeState?.currentWorkspace
+        ? `対象: ${appState.bridgeState.currentWorkspace}`
+        : 'IDE で開発フォルダを開いていません';
+  } else {
+    el.workspaceRootLabel.textContent = `ルート: ${appState.workspaceData.root || ''}`;
+  }
+}
+
+function showFileBrowserList() {
+  appState.fileBrowser.viewingFile = null;
+  el.fileViewerView.hidden = true;
+  el.fileBrowserView.hidden = false;
+}
+
+function renderFileList() {
+  const q = (el.fileSearchInput.value || '').trim().toLowerCase();
+  const entries = Array.isArray(appState.fileBrowser.entries) ? appState.fileBrowser.entries : [];
+  const filtered = q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : entries;
+
+  el.fileCurrentPath.textContent = appState.fileBrowser.currentPath
+    ? `/${appState.fileBrowser.currentPath}`
+    : '/ (ルート)';
+  el.fileUpBtn.disabled = appState.fileBrowser.parentPath === null;
+
+  el.fileList.innerHTML = '';
+  if (filtered.length === 0) {
+    const empty = document.createElement('p');
+    empty.className = 'model-loading';
+    empty.textContent = q ? '一致するファイルがありません。' : 'ファイルが見つかりません。';
+    el.fileList.appendChild(empty);
+    return;
+  }
+
+  for (const entry of filtered) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'file-entry-btn';
+
+    const icon = document.createElement('span');
+    icon.className = 'file-entry-icon';
+    icon.textContent = entry.type === 'dir' ? '📁' : '📄';
+
+    const name = document.createElement('span');
+    name.className = 'file-entry-name';
+    name.textContent = entry.name;
+
+    const meta = document.createElement('span');
+    meta.className = 'file-entry-meta';
+    meta.textContent = entry.type === 'dir' ? '›' : formatFileSize(entry.size);
+
+    btn.appendChild(icon);
+    btn.appendChild(name);
+    btn.appendChild(meta);
+
+    btn.addEventListener('click', () => {
+      if (entry.type === 'dir') {
+        loadWorkspaceFiles(entry.path);
+      } else {
+        openWorkspaceFileViewer(entry.path);
+      }
+    });
+
+    el.fileList.appendChild(btn);
+  }
+}
+
+async function loadWorkspaceFiles(relPath = '') {
+  showFileBrowserList();
+  el.fileLoading.hidden = false;
+  el.fileList.innerHTML = '';
+  el.fileSearchInput.value = '';
+
+  if (!appState.bridgeState?.currentWorkspace) {
+    el.fileLoading.hidden = true;
+    const empty = document.createElement('p');
+    empty.className = 'model-loading';
+    empty.textContent = 'IDE で開いている開発フォルダが未取得です。「フォルダ切替 / 作成」から開くか IDE に接続してください。';
+    el.fileList.appendChild(empty);
+    return;
+  }
+
+  try {
+    const qs = relPath ? `?path=${encodeURIComponent(relPath)}` : '';
+    const data = await apiFetch(`/api/workspaces/files${qs}`);
+    appState.fileBrowser.currentPath = data.currentPath || '';
+    appState.fileBrowser.parentPath = data.parentPath;
+    appState.fileBrowser.entries = Array.isArray(data.entries) ? data.entries : [];
+    el.fileLoading.hidden = true;
+    renderFileList();
+  } catch (err) {
+    el.fileLoading.hidden = true;
+    const msg = document.createElement('p');
+    msg.className = 'model-loading';
+    msg.textContent = `読み込み失敗: ${err.message}`;
+    el.fileList.appendChild(msg);
+  }
+}
+
+async function openWorkspaceFileViewer(relPath) {
+  el.fileBrowserView.hidden = true;
+  el.fileViewerView.hidden = false;
+  el.fileViewerPath.textContent = relPath;
+  el.fileViewerStats.textContent = '';
+  el.fileViewerNotice.hidden = true;
+  el.fileViewerCode.innerHTML = '';
+  el.fileViewerLoading.hidden = false;
+  el.fileCopyBtn.disabled = true;
+
+  try {
+    const data = await apiFetch(`/api/workspaces/file?path=${encodeURIComponent(relPath)}`);
+    appState.fileBrowser.viewingFile = data;
+    el.fileViewerLoading.hidden = true;
+    el.fileViewerPath.textContent = data.path;
+    el.fileViewerStats.textContent = data.isBinary
+      ? `${formatFileSize(data.size)} · バイナリファイル`
+      : `${formatFileSize(data.size)} · ${data.lineCount} 行`;
+
+    if (data.isBinary) {
+      el.fileViewerNotice.textContent = 'バイナリファイルのためテキスト表示できません。';
+      el.fileViewerNotice.hidden = false;
+      return;
+    }
+
+    if (data.truncated) {
+      el.fileViewerNotice.textContent = 'ファイルサイズが大きいため先頭 256 KB のみ表示しています。';
+      el.fileViewerNotice.hidden = false;
+    }
+
+    el.fileCopyBtn.disabled = false;
+    const lines = (data.content || '').split(/\r?\n/);
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < lines.length; i++) {
+      const row = document.createElement('div');
+      row.className = 'code-line';
+
+      const num = document.createElement('span');
+      num.className = 'code-line-num';
+      num.textContent = String(i + 1);
+
+      const text = document.createElement('span');
+      text.className = 'code-line-text';
+      text.textContent = lines[i] === '' ? ' ' : lines[i];
+
+      row.appendChild(num);
+      row.appendChild(text);
+      frag.appendChild(row);
+    }
+    el.fileViewerCode.appendChild(frag);
+  } catch (err) {
+    el.fileViewerLoading.hidden = true;
+    el.fileViewerNotice.textContent = `ファイル取得失敗: ${err.message}`;
+    el.fileViewerNotice.hidden = false;
+  }
+}
+
 async function openWorkspaceModal() {
   el.workspaceModal.hidden = false;
   el.workspaceLoading.hidden = false;
   el.workspaceList.innerHTML = '';
   el.workspaceSearchInput.value = '';
+
+  const hasCurrentWs = Boolean(appState.bridgeState?.currentWorkspace);
+  switchWorkspaceTab(hasCurrentWs ? 'files' : 'folders');
+
+  if (hasCurrentWs) {
+    loadWorkspaceFiles('');
+  }
+
   try {
     const data = await apiFetch('/api/workspaces');
     appState.workspaceData = data;
-    el.workspaceRootLabel.textContent = `ルート: ${data.root || ''}`;
+    if (appState.fileBrowser.activeTab === 'folders') {
+      el.workspaceRootLabel.textContent = `ルート: ${data.root || ''}`;
+    }
     el.workspaceLoading.hidden = true;
     renderWorkspaceList();
   } catch (err) {
     el.workspaceLoading.hidden = true;
-    showToast(`フォルダ一覧取得失敗: ${err.message}`);
-    closeWorkspaceModal();
+    if (!hasCurrentWs) {
+      showToast(`フォルダ一覧取得失敗: ${err.message}`);
+      closeWorkspaceModal();
+    }
   }
 }
 
@@ -1129,6 +1341,39 @@ el.workspaceModal.addEventListener('click', (e) => {
   if (e.target === el.workspaceModal) closeWorkspaceModal();
 });
 el.workspaceSearchInput.addEventListener('input', renderWorkspaceList);
+el.wsTabFiles.addEventListener('click', () => {
+  switchWorkspaceTab('files');
+  if (appState.fileBrowser.entries.length === 0 && !appState.fileBrowser.viewingFile) {
+    loadWorkspaceFiles(appState.fileBrowser.currentPath || '');
+  }
+});
+el.wsTabFolders.addEventListener('click', () => switchWorkspaceTab('folders'));
+el.fileUpBtn.addEventListener('click', () => {
+  if (appState.fileBrowser.parentPath !== null) {
+    loadWorkspaceFiles(appState.fileBrowser.parentPath);
+  }
+});
+el.fileRefreshBtn.addEventListener('click', () => {
+  loadWorkspaceFiles(appState.fileBrowser.currentPath || '');
+});
+el.fileSearchInput.addEventListener('input', renderFileList);
+el.fileBackBtn.addEventListener('click', showFileBrowserList);
+el.fileCopyBtn.addEventListener('click', async () => {
+  const content = appState.fileBrowser.viewingFile?.content;
+  if (typeof content !== 'string') return;
+  try {
+    await navigator.clipboard.writeText(content);
+    showToast('ファイル内容をコピーしました');
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = content;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast('ファイル内容をコピーしました');
+  }
+});
 
 el.workspaceCreateForm.addEventListener('submit', async (e) => {
   e.preventDefault();

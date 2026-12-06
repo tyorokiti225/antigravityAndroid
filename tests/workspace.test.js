@@ -6,7 +6,9 @@ import test from 'node:test';
 import {
   createWorkspace,
   gitPullWorkspace,
+  listWorkspaceFiles,
   listWorkspaces,
+  readWorkspaceFile,
   openWorkspaceInIde,
   resolveSafeChildPath,
   runPowerShellCommand,
@@ -119,5 +121,42 @@ test('runPowerShellCommand streams progress events and supports detached restart
     assert.ok(detachedCalls[0].args[4].includes('Start-Sleep -Milliseconds 500;'));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('listWorkspaceFiles and readWorkspaceFile browse safely, reject traversal, and detect binary files', () => {
+  const tmpWs = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-files-'));
+  try {
+    fs.mkdirSync(path.join(tmpWs, 'src'));
+    fs.writeFileSync(path.join(tmpWs, 'README.md'), 'line1\nline2', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'src', 'index.js'), 'console.log("ok");', 'utf8');
+    fs.writeFileSync(path.join(tmpWs, 'bin.dat'), Buffer.from([0x89, 0x50, 0x00, 0x47]));
+
+    const rootList = listWorkspaceFiles(tmpWs, '');
+    assert.equal(rootList.currentPath, '');
+    assert.equal(rootList.parentPath, null);
+    assert.equal(rootList.entries[0].type, 'dir');
+    assert.equal(rootList.entries[0].name, 'src');
+    assert.ok(rootList.entries.some((e) => e.name === 'README.md' && e.type === 'file'));
+
+    const subList = listWorkspaceFiles(tmpWs, 'src');
+    assert.equal(subList.currentPath, 'src');
+    assert.equal(subList.parentPath, '');
+    assert.equal(subList.entries[0].path, 'src/index.js');
+
+    const textFile = readWorkspaceFile(tmpWs, 'README.md');
+    assert.equal(textFile.isBinary, false);
+    assert.equal(textFile.truncated, false);
+    assert.equal(textFile.lineCount, 2);
+    assert.equal(textFile.content, 'line1\nline2');
+
+    const binFile = readWorkspaceFile(tmpWs, 'bin.dat');
+    assert.equal(binFile.isBinary, true);
+    assert.equal(binFile.content, '');
+
+    assert.throws(() => listWorkspaceFiles(tmpWs, '../outside'), /許可されていません/);
+    assert.throws(() => readWorkspaceFile(tmpWs, '../../etc/passwd'), /許可されていません/);
+  } finally {
+    fs.rmSync(tmpWs, { recursive: true, force: true });
   }
 });

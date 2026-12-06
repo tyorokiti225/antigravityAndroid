@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
 import { loadConfig } from './config.js';
-import { createWorkspace, gitPullWorkspace, listWorkspaces, openWorkspaceInIde, runPowerShellCommand } from './workspace-manager.js';
+import { createWorkspace, gitPullWorkspace, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,6 +34,8 @@ export function createAppServer(config, deps = {}) {
     openWorkspaceInIde: deps.workspaceManager?.openWorkspaceInIde || openWorkspaceInIde,
     gitPullWorkspace: deps.workspaceManager?.gitPullWorkspace || gitPullWorkspace,
     runPowerShellCommand: deps.workspaceManager?.runPowerShellCommand || runPowerShellCommand,
+    listWorkspaceFiles: deps.workspaceManager?.listWorkspaceFiles || listWorkspaceFiles,
+    readWorkspaceFile: deps.workspaceManager?.readWorkspaceFile || readWorkspaceFile,
   };
 
   function sendError(res, err, fallbackMsg) {
@@ -275,6 +277,36 @@ export function createAppServer(config, deps = {}) {
       res.json({ ok: true, ...created, opened: openAfterCreate });
     } catch (err) {
       sendError(res, err, 'Failed to create workspace.');
+    }
+  });
+
+  app.get('/api/workspaces/files', auth.requireAuth, (req, res) => {
+    try {
+      const currentWorkspace = bridge.getState().currentWorkspace;
+      if (!currentWorkspace) {
+        res.status(400).json({ error: 'IDE で開いている開発フォルダが取得できていません。' });
+        return;
+      }
+      const relPath = typeof req.query?.path === 'string' ? req.query.path : '';
+      const result = wsMgr.listWorkspaceFiles(currentWorkspace, relPath);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to list workspace files.');
+    }
+  });
+
+  app.get('/api/workspaces/file', auth.requireAuth, (req, res) => {
+    try {
+      const currentWorkspace = bridge.getState().currentWorkspace;
+      if (!currentWorkspace) {
+        res.status(400).json({ error: 'IDE で開いている開発フォルダが取得できていません。' });
+        return;
+      }
+      const relPath = typeof req.query?.path === 'string' ? req.query.path : '';
+      const result = wsMgr.readWorkspaceFile(currentWorkspace, relPath);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to read workspace file.');
     }
   });
 

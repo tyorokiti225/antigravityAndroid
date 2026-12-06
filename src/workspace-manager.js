@@ -415,3 +415,143 @@ export async function runPowerShellCommand(targetDir, rawCommand, options = {}) 
     stderr: result.stderr || '',
   };
 }
+
+const MAX_READ_FILE_BYTES = 256 * 1024; // 256 KB
+
+/**
+ * Safely resolve a relative path inside a workspace directory, preventing path traversal.
+ * @param {string} workspaceDir
+ * @param {string} [rawRelPath='']
+ * @returns {{ rootPath: string, relPath: string, fullPath: string }}
+ */
+export function resolveSafeWorkspaceEntry(workspaceDir, rawRelPath = '') {
+  if (typeof workspaceDir !== 'string' || !workspaceDir.trim()) {
+    throw new Error('IDE で開いている開発フォルダが取得できていません。');
+  }
+  const rootPath = path.resolve(workspaceDir.trim());
+  if (!fs.existsSync(rootPath) || !fs.statSync(rootPath).isDirectory()) {
+    throw new Error(`開発フォルダが見つかりません: ${rootPath}`);
+  }
+
+  const cleaned = String(rawRelPath || '')
+    .replace(/\\/g, '/')
+    .replace(/^\/+/, '')
+    .trim();
+
+  const fullPath = cleaned ? path.resolve(rootPath, cleaned) : rootPath;
+  const rel = path.relative(rootPath, fullPath);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new Error('フォルダ外へのアクセスは許可されていません。');
+  }
+
+  return {
+    rootPath,
+    relPath: rel ? rel.replace(/\\/g, '/') : '',
+    fullPath,
+  };
+}
+
+/**
+ * List directories and files inside a workspace subdirectory (folders first, then files).
+ * @param {string} workspaceDir
+ * @param {string} [rawRelPath='']
+ */
+export function listWorkspaceFiles(workspaceDir, rawRelPath = '') {
+  const { rootPath, relPath, fullPath } = resolveSafeWorkspaceEntry(workspaceDir, rawRelPath);
+  if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isDirectory()) {
+    throw new Error(`ディレクトリが見つかりません: ${relPath || '/'}`);
+  }
+
+  const dirents = fs.readdirSync(fullPath, { withFileTypes: true });
+  const entries = [];
+
+  for (const d of dirents) {
+    const childRel = relPath ? `${relPath}/${d.name}` : d.name;
+    const childFull = path.join(fullPath, d.name);
+    let size = 0;
+    let updatedAt = null;
+    const isDir = d.isDirectory();
+    try {
+      const st = fs.statSync(childFull);
+      size = isDir ? 0 : st.size;
+      updatedAt = st.mtime.toISOString();
+    } catch {}
+
+    entries.push({
+      name: d.name,
+      path: childRel,
+      type: isDir ? 'dir' : 'file',
+      size,
+      updatedAt,
+    });
+  }
+
+  entries.sort((a, b) => {
+    if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+    return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+  });
+
+  const parentPath = relPath ? relPath.split('/').slice(0, -1).join('/') : null;
+
+  return {
+    root: rootPath,
+    currentPath: relPath,
+    parentPath,
+    entries,
+  };
+}
+
+/**
+ * Read a text file inside the workspace safely (with binary detection and size cap).
+ * @param {string} workspaceDir
+ * @param {string} rawRelPath
+ */
+export function readWorkspaceFile(workspaceDir, rawRelPath) {
+  const { relPath, fullPath } = resolveSafeWorkspaceEntry(workspaceDir, rawRelPath);
+  if (!relPath) {
+    throw new Error('ファイルパスを指定してください。');
+  }
+  if (!fs.existsSync(fullPath)) {
+    throw new Error(`ファイルが見つかりません: ${relPath}`);
+  }
+  const st = fs.statSync(fullPath);
+  if (!st.isFile()) {
+    throw new Error(`ファイルではありません: ${relPath}`);
+  }
+
+  const bytesToRead = Math.min(st.size, MAX_READ_FILE_BYTES);
+  const buf = Buffer.alloc(bytesToRead);
+  if (bytesToRead > 0) {
+    const fd = fs.openSync(fullPath, 'r');
+    try {
+      fs.readSync(fd, buf, 0, bytesToRead, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  // Detect binary content by checking for NUL bytes in the first 4KB
+  const probeLen = Math.min(buf.length, 4096);
+  let isBinary = false;
+  for (let i = 0; i < probeLen; i++) {
+    if (buf[i] === 0) {
+      isBinary = true;
+      break;
+    }
+  }
+
+  const truncated = st.size > MAX_READ_FILE_BYTES;
+  const content = isBinary ? '' : buf.toString('utf8');
+  const lineCount = isBinary ? 0 : content.length === 0 ? 0 : content.split(/\r?\n/).length;
+
+  return {
+    name: path.basename(fullPath),
+    path: relPath,
+    size: st.size,
+    updatedAt: st.mtime.toISOString(),
+    isBinary,
+    truncated,
+    lineCount,
+    content,
+  };
+}

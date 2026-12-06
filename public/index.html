@@ -176,33 +176,78 @@
     </div>
 
     <div id="workspace-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="workspace-modal-title">
-      <div class="modal-sheet">
+      <div class="modal-sheet workspace-sheet">
         <div class="modal-header">
-          <div>
-            <h2 id="workspace-modal-title">開発フォルダ選択 / 新規作成</h2>
+          <div class="modal-title-wrap">
+            <h2 id="workspace-modal-title">開発フォルダ・ファイル閲覧</h2>
             <div id="workspace-root-label" class="modal-subpath"></div>
           </div>
           <button type="button" id="workspace-modal-close" class="icon-btn" aria-label="閉じる">閉じる</button>
         </div>
-        <form id="workspace-create-form" class="workspace-create-form">
+
+        <div class="ws-tabs" role="tablist" aria-label="フォルダ機能切替">
+          <button type="button" id="ws-tab-files" class="ws-tab-btn active" role="tab" aria-selected="true">
+            ファイル構成
+          </button>
+          <button type="button" id="ws-tab-folders" class="ws-tab-btn" role="tab" aria-selected="false">
+            フォルダ切替 / 作成
+          </button>
+        </div>
+
+        <div id="ws-panel-files" class="ws-panel">
+          <div id="file-browser-view" class="file-browser-view">
+            <div class="file-nav-bar">
+              <button type="button" id="file-up-btn" class="icon-btn compact" disabled>← 上へ</button>
+              <div id="file-current-path" class="file-current-path">/</div>
+              <button type="button" id="file-refresh-btn" class="icon-btn compact" title="再読み込み">更新</button>
+            </div>
+            <input
+              id="file-search-input"
+              type="search"
+              class="workspace-search-input"
+              placeholder="このフォルダ内のファイルを絞り込み..."
+              aria-label="ファイル検索"
+            />
+            <div id="file-loading" class="model-loading" hidden>ファイル一覧を読み込み中...</div>
+            <div id="file-list" class="model-list file-list"></div>
+          </div>
+
+          <div id="file-viewer-view" class="file-viewer-view" hidden>
+            <div class="file-viewer-toolbar">
+              <button type="button" id="file-back-btn" class="icon-btn compact">← 一覧へ</button>
+              <div class="file-viewer-meta">
+                <div id="file-viewer-path" class="file-viewer-path"></div>
+                <div id="file-viewer-stats" class="file-viewer-stats"></div>
+              </div>
+              <button type="button" id="file-copy-btn" class="icon-btn compact">コピー</button>
+            </div>
+            <div id="file-viewer-notice" class="file-viewer-notice" hidden></div>
+            <div id="file-viewer-loading" class="model-loading" hidden>ファイルを読み込み中...</div>
+            <div id="file-viewer-code" class="file-viewer-code" aria-label="ファイル内容"></div>
+          </div>
+        </div>
+
+        <div id="ws-panel-folders" class="ws-panel" hidden>
+          <form id="workspace-create-form" class="workspace-create-form">
+            <input
+              id="workspace-new-name"
+              type="text"
+              placeholder="新規フォルダ名"
+              aria-label="新規フォルダ名"
+              required
+            />
+            <button type="submit" id="workspace-create-btn" class="icon-btn primary-chip">作成して開く</button>
+          </form>
           <input
-            id="workspace-new-name"
-            type="text"
-            placeholder="新規フォルダ名 (htdocs 内)"
-            aria-label="新規フォルダ名"
-            required
+            id="workspace-search-input"
+            type="search"
+            class="workspace-search-input"
+            placeholder="フォルダを検索..."
+            aria-label="フォルダ検索"
           />
-          <button type="submit" id="workspace-create-btn" class="icon-btn primary-chip">作成して開く</button>
-        </form>
-        <input
-          id="workspace-search-input"
-          type="search"
-          class="workspace-search-input"
-          placeholder="フォルダを検索..."
-          aria-label="フォルダ検索"
-        />
-        <div id="workspace-loading" class="model-loading" hidden>フォルダ一覧を読み込み中...</div>
-        <div id="workspace-list" class="model-list"></div>
+          <div id="workspace-loading" class="model-loading" hidden>フォルダ一覧を読み込み中...</div>
+          <div id="workspace-list" class="model-list"></div>
+        </div>
       </div>
     </div>
 
