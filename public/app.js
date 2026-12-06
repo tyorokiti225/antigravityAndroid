@@ -86,10 +86,15 @@ const el = {
   fileBackBtn: document.getElementById('file-back-btn'),
   fileViewerPath: document.getElementById('file-viewer-path'),
   fileViewerStats: document.getElementById('file-viewer-stats'),
+  fileEditBtn: document.getElementById('file-edit-btn'),
   fileCopyBtn: document.getElementById('file-copy-btn'),
   fileViewerNotice: document.getElementById('file-viewer-notice'),
   fileViewerLoading: document.getElementById('file-viewer-loading'),
   fileViewerCode: document.getElementById('file-viewer-code'),
+  fileEditorWrap: document.getElementById('file-editor-wrap'),
+  fileEditorTextarea: document.getElementById('file-editor-textarea'),
+  fileEditCancelBtn: document.getElementById('file-edit-cancel-btn'),
+  fileSaveBtn: document.getElementById('file-save-btn'),
   conversationModal: document.getElementById('conversation-modal'),
   conversationModalClose: document.getElementById('conversation-modal-close'),
   newConversationBtn: document.getElementById('new-conversation-btn'),
@@ -147,6 +152,8 @@ const appState = {
     parentPath: null,
     entries: [],
     viewingFile: null,
+    editing: false,
+    saving: false,
   },
   ws: null,
   wsReconnectDelay: 1000,
@@ -1122,6 +1129,11 @@ function renderWorkspaceList() {
           method: 'POST',
           body: JSON.stringify({ name: folder.name }),
         });
+        appState.fileBrowser.entries = [];
+        appState.fileBrowser.currentPath = '';
+        appState.fileBrowser.parentPath = null;
+        appState.fileBrowser.viewingFile = null;
+        appState.fileBrowser.editing = false;
         showToast(`フォルダ切替: ${folder.name}（数秒で反映されます）`, 3500);
         closeWorkspaceModal();
       } catch (err) {
@@ -1163,8 +1175,55 @@ function switchWorkspaceTab(tab) {
   }
 }
 
+function renderFileViewerLines(content) {
+  el.fileViewerCode.innerHTML = '';
+  const lines = String(content || '').split(/\r?\n/);
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < lines.length; i++) {
+    const row = document.createElement('div');
+    row.className = 'code-line';
+
+    const num = document.createElement('span');
+    num.className = 'code-line-num';
+    num.textContent = String(i + 1);
+
+    const text = document.createElement('span');
+    text.className = 'code-line-text';
+    text.textContent = lines[i] === '' ? ' ' : lines[i];
+
+    row.appendChild(num);
+    row.appendChild(text);
+    frag.appendChild(row);
+  }
+  el.fileViewerCode.appendChild(frag);
+}
+
+function setFileEditMode(editing) {
+  appState.fileBrowser.editing = editing;
+  el.fileViewerCode.hidden = editing;
+  el.fileEditorWrap.hidden = !editing;
+  el.fileEditBtn.hidden = editing;
+  if (editing && appState.fileBrowser.viewingFile) {
+    el.fileEditorTextarea.value = appState.fileBrowser.viewingFile.content || '';
+    el.fileEditorTextarea.focus();
+  }
+}
+
 function showFileBrowserList() {
+  if (
+    appState.fileBrowser.editing &&
+    appState.fileBrowser.viewingFile &&
+    el.fileEditorTextarea.value !== (appState.fileBrowser.viewingFile.content || '')
+  ) {
+    if (!window.confirm('未保存の変更があります。破棄して一覧に戻りますか？')) {
+      return;
+    }
+  }
+  appState.fileBrowser.editing = false;
   appState.fileBrowser.viewingFile = null;
+  el.fileEditorWrap.hidden = true;
+  el.fileViewerCode.hidden = false;
+  el.fileEditBtn.hidden = false;
   el.fileViewerView.hidden = true;
   el.fileBrowserView.hidden = false;
 }
@@ -1259,6 +1318,11 @@ async function openWorkspaceFileViewer(relPath) {
   el.fileViewerPath.textContent = relPath;
   el.fileViewerStats.textContent = '';
   el.fileViewerNotice.hidden = true;
+  appState.fileBrowser.editing = false;
+  el.fileEditorWrap.hidden = true;
+  el.fileViewerCode.hidden = false;
+  el.fileEditBtn.hidden = false;
+  el.fileEditBtn.disabled = true;
   el.fileViewerCode.innerHTML = '';
   el.fileViewerLoading.hidden = false;
   el.fileCopyBtn.disabled = true;
@@ -1273,36 +1337,20 @@ async function openWorkspaceFileViewer(relPath) {
       : `${formatFileSize(data.size)} · ${data.lineCount} 行`;
 
     if (data.isBinary) {
-      el.fileViewerNotice.textContent = 'バイナリファイルのためテキスト表示できません。';
+      el.fileViewerNotice.textContent = 'バイナリファイルのためテキスト表示・編集できません。';
       el.fileViewerNotice.hidden = false;
       return;
     }
 
     if (data.truncated) {
-      el.fileViewerNotice.textContent = 'ファイルサイズが大きいため先頭 256 KB のみ表示しています。';
+      el.fileViewerNotice.textContent = 'ファイルサイズが大きいため先頭 256 KB のみ表示しています（編集は無効）。';
       el.fileViewerNotice.hidden = false;
+    } else {
+      el.fileEditBtn.disabled = false;
     }
 
     el.fileCopyBtn.disabled = false;
-    const lines = (data.content || '').split(/\r?\n/);
-    const frag = document.createDocumentFragment();
-    for (let i = 0; i < lines.length; i++) {
-      const row = document.createElement('div');
-      row.className = 'code-line';
-
-      const num = document.createElement('span');
-      num.className = 'code-line-num';
-      num.textContent = String(i + 1);
-
-      const text = document.createElement('span');
-      text.className = 'code-line-text';
-      text.textContent = lines[i] === '' ? ' ' : lines[i];
-
-      row.appendChild(num);
-      row.appendChild(text);
-      frag.appendChild(row);
-    }
-    el.fileViewerCode.appendChild(frag);
+    renderFileViewerLines(data.content || '');
   } catch (err) {
     el.fileViewerLoading.hidden = true;
     el.fileViewerNotice.textContent = `ファイル取得失敗: ${err.message}`;
@@ -1363,6 +1411,70 @@ el.fileRefreshBtn.addEventListener('click', () => {
 });
 el.fileSearchInput.addEventListener('input', renderFileList);
 el.fileBackBtn.addEventListener('click', showFileBrowserList);
+el.fileEditBtn.addEventListener('click', () => {
+  if (!appState.fileBrowser.viewingFile || appState.fileBrowser.viewingFile.isBinary || appState.fileBrowser.viewingFile.truncated) {
+    return;
+  }
+  setFileEditMode(true);
+});
+el.fileEditCancelBtn.addEventListener('click', () => {
+  if (
+    appState.fileBrowser.viewingFile &&
+    el.fileEditorTextarea.value !== (appState.fileBrowser.viewingFile.content || '')
+  ) {
+    if (!window.confirm('未保存の変更を破棄しますか？')) return;
+  }
+  setFileEditMode(false);
+});
+
+async function saveEditedFile() {
+  const file = appState.fileBrowser.viewingFile;
+  if (!file || appState.fileBrowser.saving) return;
+  const nextContent = el.fileEditorTextarea.value;
+  appState.fileBrowser.saving = true;
+  el.fileSaveBtn.disabled = true;
+  el.fileSaveBtn.textContent = '保存中...';
+  el.fileEditCancelBtn.disabled = true;
+  try {
+    const res = await apiFetch('/api/workspaces/file', {
+      method: 'PUT',
+      body: JSON.stringify({ path: file.path, content: nextContent }),
+    });
+    appState.fileBrowser.viewingFile = {
+      ...file,
+      content: nextContent,
+      size: res.size,
+      lineCount: res.lineCount,
+      updatedAt: res.updatedAt,
+    };
+    el.fileViewerStats.textContent = `${formatFileSize(res.size)} · ${res.lineCount} 行`;
+    renderFileViewerLines(nextContent);
+    setFileEditMode(false);
+    showToast(`保存しました: ${file.name}`);
+  } catch (err) {
+    showToast(`保存失敗: ${err.message}`);
+  } finally {
+    appState.fileBrowser.saving = false;
+    el.fileSaveBtn.disabled = false;
+    el.fileSaveBtn.textContent = '保存する';
+    el.fileEditCancelBtn.disabled = false;
+  }
+}
+
+el.fileSaveBtn.addEventListener('click', saveEditedFile);
+el.fileEditorTextarea.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    saveEditedFile();
+  } else if (e.key === 'Tab') {
+    e.preventDefault();
+    const start = el.fileEditorTextarea.selectionStart;
+    const end = el.fileEditorTextarea.selectionEnd;
+    const val = el.fileEditorTextarea.value;
+    el.fileEditorTextarea.value = `${val.slice(0, start)}  ${val.slice(end)}`;
+    el.fileEditorTextarea.selectionStart = el.fileEditorTextarea.selectionEnd = start + 2;
+  }
+});
 el.fileCopyBtn.addEventListener('click', async () => {
   const content = appState.fileBrowser.viewingFile?.content;
   if (typeof content !== 'string') return;

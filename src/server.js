@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
 import { loadConfig } from './config.js';
-import { createWorkspace, gitPullWorkspace, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand } from './workspace-manager.js';
+import { createWorkspace, gitPullWorkspace, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,6 +36,7 @@ export function createAppServer(config, deps = {}) {
     runPowerShellCommand: deps.workspaceManager?.runPowerShellCommand || runPowerShellCommand,
     listWorkspaceFiles: deps.workspaceManager?.listWorkspaceFiles || listWorkspaceFiles,
     readWorkspaceFile: deps.workspaceManager?.readWorkspaceFile || readWorkspaceFile,
+    writeWorkspaceFile: deps.workspaceManager?.writeWorkspaceFile || writeWorkspaceFile,
   };
 
   function sendError(res, err, fallbackMsg) {
@@ -259,7 +260,7 @@ export function createAppServer(config, deps = {}) {
     try {
       const name = req.body?.name;
       const result = wsMgr.openWorkspaceInIde(workspaceRoot, name);
-      bridge.scheduleTargetRescan();
+      bridge.scheduleTargetRescan(result?.path || null);
       res.json(result);
     } catch (err) {
       sendError(res, err, 'Failed to open workspace.');
@@ -273,7 +274,7 @@ export function createAppServer(config, deps = {}) {
       const created = wsMgr.createWorkspace(workspaceRoot, name);
       if (openAfterCreate) {
         wsMgr.openWorkspaceInIde(workspaceRoot, created.name);
-        bridge.scheduleTargetRescan();
+        bridge.scheduleTargetRescan(created?.path || null);
       }
       res.json({ ok: true, ...created, opened: openAfterCreate });
     } catch (err) {
@@ -308,6 +309,22 @@ export function createAppServer(config, deps = {}) {
       res.json(result);
     } catch (err) {
       sendError(res, err, 'Failed to read workspace file.');
+    }
+  });
+
+  app.put('/api/workspaces/file', auth.requireAuth, (req, res) => {
+    try {
+      const currentWorkspace = bridge.getState().currentWorkspace;
+      if (!currentWorkspace) {
+        res.status(400).json({ error: 'IDE で開いている開発フォルダが取得できていません。' });
+        return;
+      }
+      const relPath = typeof req.body?.path === 'string' ? req.body.path : '';
+      const content = req.body?.content;
+      const result = wsMgr.writeWorkspaceFile(currentWorkspace, relPath, content);
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to save workspace file.');
     }
   });
 

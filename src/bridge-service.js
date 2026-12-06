@@ -860,8 +860,11 @@ export class BridgeService extends EventEmitter {
     return res;
   }
 
-  scheduleTargetRescan() {
-    for (const delay of [2000, 4500]) {
+  scheduleTargetRescan(preferredWorkspacePath = null) {
+    if (preferredWorkspacePath && typeof this.cdp.setPreferredWorkspace === 'function') {
+      this.cdp.setPreferredWorkspace(preferredWorkspacePath);
+    }
+    for (const delay of [1500, 3500, 6000, 9000]) {
       setTimeout(async () => {
         try {
           if (typeof this.cdp.hasBetterTarget === 'function') {

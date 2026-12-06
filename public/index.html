@@ -219,11 +219,28 @@
                 <div id="file-viewer-path" class="file-viewer-path"></div>
                 <div id="file-viewer-stats" class="file-viewer-stats"></div>
               </div>
-              <button type="button" id="file-copy-btn" class="icon-btn compact">コピー</button>
+              <div class="file-viewer-actions">
+                <button type="button" id="file-edit-btn" class="icon-btn compact primary-chip" disabled>編集</button>
+                <button type="button" id="file-copy-btn" class="icon-btn compact">コピー</button>
+              </div>
             </div>
             <div id="file-viewer-notice" class="file-viewer-notice" hidden></div>
             <div id="file-viewer-loading" class="model-loading" hidden>ファイルを読み込み中...</div>
             <div id="file-viewer-code" class="file-viewer-code" aria-label="ファイル内容"></div>
+            <div id="file-editor-wrap" class="file-editor-wrap" hidden>
+              <textarea
+                id="file-editor-textarea"
+                class="file-editor-textarea"
+                spellcheck="false"
+                autocapitalize="off"
+                autocorrect="off"
+                aria-label="コード編集"
+              ></textarea>
+              <div class="file-editor-actions">
+                <button type="button" id="file-edit-cancel-btn" class="ghost-btn">キャンセル</button>
+                <button type="button" id="file-save-btn" class="primary-btn compact-primary">保存する</button>
+              </div>
+            </div>
           </div>
         </div>
 

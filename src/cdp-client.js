@@ -28,6 +28,7 @@ export class CdpClient extends EventEmitter {
     this.contexts = new Map();
     this.activeContextId = null;
     this.targetInfo = null;
+    this.preferredWorkspacePath = null;
     this.state = 'disconnected'; // 'disconnected' | 'connecting' | 'connected'
     this.lastError = null;
     this.closed = false;
@@ -95,7 +96,21 @@ export class CdpClient extends EventEmitter {
         score += 40;
       }
     }
+
+    if (this.preferredWorkspacePath) {
+      try {
+        const normPref = String(this.preferredWorkspacePath).replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+        const decodedUrl = decodeURIComponent(url).replace(/\\/g, '/').toLowerCase();
+        if (normPref && decodedUrl.includes(normPref)) {
+          score += 500;
+        }
+      } catch {}
+    }
     return score;
+  }
+
+  setPreferredWorkspace(wsPath) {
+    this.preferredWorkspacePath = wsPath ? String(wsPath).trim() : null;
   }
 
   /**
@@ -137,7 +152,12 @@ export class CdpClient extends EventEmitter {
         return { found: true, target: best };
       }
 
-      if (best.id !== this.targetInfo.id && this.scoreTarget(best) > this.scoreTarget(this.targetInfo)) {
+      const currentTarget = targets.find((t) => t && t.id === this.targetInfo.id) || this.targetInfo;
+      if (best.id !== this.targetInfo.id && this.scoreTarget(best) > this.scoreTarget(currentTarget)) {
+        return { found: true, target: best };
+      }
+      if (best.id === this.targetInfo.id && best.url !== this.targetInfo.url) {
+        this.targetInfo = best;
         return { found: true, target: best };
       }
       return { found: false };

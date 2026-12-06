@@ -555,3 +555,41 @@ export function readWorkspaceFile(workspaceDir, rawRelPath) {
     content,
   };
 }
+
+const MAX_WRITE_FILE_BYTES = 1024 * 1024; // 1 MB
+
+/**
+ * Safely write UTF-8 text content to an existing text file inside the workspace.
+ * @param {string} workspaceDir
+ * @param {string} rawRelPath
+ * @param {string} content
+ */
+export function writeWorkspaceFile(workspaceDir, rawRelPath, content) {
+  const { relPath, fullPath } = resolveSafeWorkspaceEntry(workspaceDir, rawRelPath);
+  if (!relPath) {
+    throw new Error('ファイルパスを指定してください。');
+  }
+  if (typeof content !== 'string') {
+    throw new Error('ファイル内容は文字列で指定してください。');
+  }
+  const byteLen = Buffer.byteLength(content, 'utf8');
+  if (byteLen > MAX_WRITE_FILE_BYTES) {
+    throw new Error('ファイルサイズが大きすぎます（最大 1 MB）。');
+  }
+  if (fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+    throw new Error(`フォルダには保存できません: ${relPath}`);
+  }
+
+  fs.writeFileSync(fullPath, content, 'utf8');
+  const st = fs.statSync(fullPath);
+  const lineCount = content.length === 0 ? 0 : content.split(/\r?\n/).length;
+
+  return {
+    ok: true,
+    name: path.basename(fullPath),
+    path: relPath,
+    size: st.size,
+    updatedAt: st.mtime.toISOString(),
+    lineCount,
+  };
+}
