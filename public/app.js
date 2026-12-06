@@ -20,6 +20,7 @@ const el = {
   statusText: document.getElementById('status-text'),
   targetTitle: document.getElementById('target-title'),
   workspaceBtn: document.getElementById('workspace-btn'),
+  gitPullBtn: document.getElementById('git-pull-btn'),
   historyBtn: document.getElementById('history-btn'),
   viewModeBtn: document.getElementById('view-mode-btn'),
   reconnectBtn: document.getElementById('reconnect-btn'),
@@ -39,6 +40,19 @@ const el = {
   composerForm: document.getElementById('composer-form'),
   messageInput: document.getElementById('message-input'),
   sendBtn: document.getElementById('send-btn'),
+  usageBar: document.getElementById('usage-bar'),
+  usageHourlyMetric: document.getElementById('usage-hourly-metric'),
+  usageHourlyLabel: document.getElementById('usage-hourly-label'),
+  usageHourlyValue: document.getElementById('usage-hourly-value'),
+  usageHourlyFill: document.getElementById('usage-hourly-fill'),
+  usageHourlyReset: document.getElementById('usage-hourly-reset'),
+  usageWeeklyMetric: document.getElementById('usage-weekly-metric'),
+  usageWeeklyLabel: document.getElementById('usage-weekly-label'),
+  usageWeeklyValue: document.getElementById('usage-weekly-value'),
+  usageWeeklyFill: document.getElementById('usage-weekly-fill'),
+  usageWeeklyReset: document.getElementById('usage-weekly-reset'),
+  usageRefreshBtn: document.getElementById('usage-refresh-btn'),
+
   modelPickerBtn: document.getElementById('model-picker-btn'),
   currentModelLabel: document.getElementById('current-model-label'),
   modelModal: document.getElementById('model-modal'),
@@ -59,6 +73,12 @@ const el = {
   newConversationBtn: document.getElementById('new-conversation-btn'),
   conversationLoading: document.getElementById('conversation-loading'),
   conversationList: document.getElementById('conversation-list'),
+  gitPullModal: document.getElementById('git-pull-modal'),
+  gitPullModalClose: document.getElementById('git-pull-modal-close'),
+  gitPullTargetPath: document.getElementById('git-pull-target-path'),
+  gitPullOutput: document.getElementById('git-pull-output'),
+  gitPullCancelBtn: document.getElementById('git-pull-cancel-btn'),
+  gitPullConfirmBtn: document.getElementById('git-pull-confirm-btn'),
   toast: document.getElementById('toast'),
 };
 
@@ -71,6 +91,7 @@ const appState = {
     hasInput: false,
     currentModel: null,
     currentWorkspace: null,
+    usage: null,
     isGenerating: false,
     actions: [],
     messages: [],
@@ -85,6 +106,8 @@ const appState = {
   wsReconnectDelay: 1000,
   wsReconnectTimer: null,
   sending: false,
+  usageLoading: false,
+  usageAutoFetched: false,
   toastTimer: null,
 };
 
@@ -189,6 +212,8 @@ function renderStatus() {
     el.statusText.textContent = 'IDE 未接続';
     el.targetTitle.textContent = status.lastError || 'CDP ポート 9000 を待機中';
   }
+  const canGitPull = status.state === 'connected' && Boolean(appState.bridgeState?.currentWorkspace);
+  el.gitPullBtn.disabled = !canGitPull;
   updateSendButtonState();
 }
 
@@ -303,11 +328,147 @@ function renderModelBar() {
   el.modelPickerBtn.disabled = !connected;
 }
 
+
+function formatResetText(raw) {
+  if (!raw) return '';
+  return String(raw)
+    .replace(/^resets?\s+in\s+/i, '回復まで ')
+    .replace(/^resets?\s+/i, '回復: ')
+    .replace(/(\d+)\s*d/gi, '$1日')
+    .replace(/(\d+)\s*h/gi, '$1時間')
+    .replace(/(\d+)\s*m/gi, '$1分')
+    .trim();
+}
+
+function getUsageLevelClass(percent, mode) {
+  if (typeof percent !== 'number' || !Number.isFinite(percent)) return '';
+  const remaining = mode === 'used' ? 100 - percent : percent;
+  if (remaining >= 50) return 'level-good';
+  if (remaining >= 20) return 'level-warn';
+  return 'level-low';
+}
+
+function applyUsageMetric({ labelEl, valueEl, fillEl, resetEl, metricEl }, defaultLabel, item, fallbackPct) {
+  const pct = typeof item?.percent === 'number' ? item.percent : typeof fallbackPct === 'number' ? fallbackPct : null;
+  const mode = item?.mode || 'remaining';
+  const resetText = formatResetText(item?.resetText || '');
+
+  labelEl.textContent = mode === 'used' ? `${defaultLabel}(使用)` : `${defaultLabel}(残)`;
+
+  if (pct === null) {
+    valueEl.textContent = '--%';
+    valueEl.className = 'usage-value';
+    fillEl.style.width = '0%';
+    fillEl.className = 'usage-fill';
+    resetEl.hidden = true;
+    resetEl.textContent = '';
+    metricEl.title = `Gemini ${defaultLabel}: 未取得`;
+    return;
+  }
+
+  const levelClass = getUsageLevelClass(pct, mode);
+  valueEl.textContent = `${pct}%`;
+  valueEl.className = `usage-value ${levelClass}`;
+  fillEl.style.width = `${pct}%`;
+  fillEl.className = `usage-fill ${levelClass}`;
+
+  if (resetText) {
+    resetEl.textContent = resetText;
+    resetEl.hidden = false;
+  } else {
+    resetEl.textContent = '';
+    resetEl.hidden = true;
+  }
+
+  metricEl.title = `Gemini ${defaultLabel}: ${pct}%${mode === 'used' ? ' 使用済み' : ' 残り'}${resetText ? ` (${resetText})` : ''}`;
+}
+
+function renderUsage() {
+  const connected = appState.cdpStatus?.state === 'connected';
+  const usage = appState.bridgeState?.usage || null;
+
+  applyUsageMetric(
+    {
+      labelEl: el.usageHourlyLabel,
+      valueEl: el.usageHourlyValue,
+      fillEl: el.usageHourlyFill,
+      resetEl: el.usageHourlyReset,
+      metricEl: el.usageHourlyMetric,
+    },
+    '5時間枠',
+    usage?.hourly || null,
+    usage?.hourlyPercent
+  );
+
+  applyUsageMetric(
+    {
+      labelEl: el.usageWeeklyLabel,
+      valueEl: el.usageWeeklyValue,
+      fillEl: el.usageWeeklyFill,
+      resetEl: el.usageWeeklyReset,
+      metricEl: el.usageWeeklyMetric,
+    },
+    '週次枠',
+    usage?.weekly || null,
+    usage?.weeklyPercent
+  );
+
+  el.usageRefreshBtn.disabled = !connected || appState.usageLoading;
+  el.usageRefreshBtn.textContent = appState.usageLoading ? '取得中' : '更新';
+}
+
+async function refreshUsage({ force = false, silent = false } = {}) {
+  if (appState.usageLoading || appState.cdpStatus?.state !== 'connected') return;
+  appState.usageLoading = true;
+  renderUsage();
+  try {
+    const endpoint = force ? '/api/usage/refresh' : '/api/usage';
+    const data = await apiFetch(endpoint, force ? { method: 'POST' } : {});
+    appState.bridgeState = {
+      ...appState.bridgeState,
+      usage: data,
+    };
+    appState.usageAutoFetched = true;
+    renderUsage();
+    if (!silent) {
+      if (data.available) {
+        const h = typeof data.hourlyPercent === 'number' ? `${data.hourlyPercent}%` : '--%';
+        const w = typeof data.weeklyPercent === 'number' ? `${data.weeklyPercent}%` : '--%';
+        showToast(`Gemini 制限を更新: 5時間 ${h} / 週 ${w}`);
+      } else {
+        showToast('Gemini 使用制限の数値が見つかりませんでした');
+      }
+    }
+  } catch (err) {
+    if (!silent) {
+      showToast(`使用制限取得失敗: ${err.message}`);
+    }
+  } finally {
+    appState.usageLoading = false;
+    renderUsage();
+  }
+}
+
+function maybeAutoFetchUsage() {
+  if (
+    !appState.usageAutoFetched &&
+    !appState.usageLoading &&
+    appState.cdpStatus?.state === 'connected' &&
+    !appState.bridgeState?.isGenerating &&
+    !appState.bridgeState?.usage
+  ) {
+    appState.usageAutoFetched = true;
+    refreshUsage({ force: false, silent: true });
+  }
+}
+
 function renderAll() {
   renderStatus();
+  renderUsage();
   renderModelBar();
   renderMessages();
   renderActions();
+  maybeAutoFetchUsage();
 }
 
 function updateSendButtonState() {
@@ -354,14 +515,18 @@ function connectWebSocket() {
       if (msg.type === 'status') {
         appState.cdpStatus = msg.data;
         renderStatus();
+        renderUsage();
         renderModelBar();
         renderMessages();
+        maybeAutoFetchUsage();
       } else if (msg.type === 'state') {
         appState.bridgeState = msg.data;
         renderStatus();
+        renderUsage();
         renderModelBar();
         renderMessages();
         renderActions();
+        maybeAutoFetchUsage();
       }
     } catch {}
   };
@@ -735,6 +900,10 @@ async function loadAndShowModels() {
   }
 }
 
+el.usageRefreshBtn.addEventListener('click', () => {
+  refreshUsage({ force: true, silent: false });
+});
+
 el.modelPickerBtn.addEventListener('click', () => {
   loadAndShowModels();
 });
@@ -949,6 +1118,82 @@ el.newConversationBtn.addEventListener('click', async () => {
     showToast(`開始失敗: ${err.message}`);
   } finally {
     el.newConversationBtn.disabled = false;
+  }
+});
+
+// Git Pull confirmation modal
+function closeGitPullModal() {
+  if (el.gitPullConfirmBtn.disabled && el.gitPullConfirmBtn.dataset.running === 'true') {
+    return;
+  }
+  el.gitPullModal.hidden = true;
+}
+
+function openGitPullModal() {
+  const wsPath = appState.bridgeState?.currentWorkspace;
+  if (!wsPath) {
+    showToast('IDE で開いている開発フォルダが取得できていません');
+    return;
+  }
+  el.gitPullTargetPath.textContent = wsPath;
+  el.gitPullOutput.hidden = true;
+  el.gitPullOutput.textContent = '';
+  el.gitPullOutput.className = 'confirm-output';
+  el.gitPullConfirmBtn.disabled = false;
+  el.gitPullConfirmBtn.dataset.running = 'false';
+  el.gitPullConfirmBtn.textContent = '実行する';
+  el.gitPullCancelBtn.disabled = false;
+  el.gitPullModal.hidden = false;
+}
+
+el.gitPullBtn.addEventListener('click', openGitPullModal);
+el.gitPullModalClose.addEventListener('click', closeGitPullModal);
+el.gitPullCancelBtn.addEventListener('click', closeGitPullModal);
+el.gitPullModal.addEventListener('click', (e) => {
+  if (e.target === el.gitPullModal) closeGitPullModal();
+});
+
+el.gitPullConfirmBtn.addEventListener('click', async () => {
+  el.gitPullConfirmBtn.disabled = true;
+  el.gitPullConfirmBtn.dataset.running = 'true';
+  el.gitPullConfirmBtn.textContent = '実行中...';
+  el.gitPullCancelBtn.disabled = true;
+  el.gitPullOutput.hidden = false;
+  el.gitPullOutput.className = 'confirm-output';
+  el.gitPullOutput.textContent = 'PowerShell で git pull origin main を実行しています...';
+
+  try {
+    const res = await fetch('/api/workspaces/git-pull', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+    });
+    if (res.status === 401) {
+      el.gitPullConfirmBtn.dataset.running = 'false';
+      closeGitPullModal();
+      switchToLogin();
+      return;
+    }
+    const data = await res.json().catch(() => null);
+    const combinedOutput = [data?.stdout, data?.stderr, data?.error].filter(Boolean).join('\n').trim();
+    if (res.ok && data?.ok) {
+      el.gitPullOutput.className = 'confirm-output is-success';
+      el.gitPullOutput.textContent = combinedOutput || 'Already up to date.';
+      showToast('git pull origin main が完了しました');
+    } else {
+      el.gitPullOutput.className = 'confirm-output is-error';
+      el.gitPullOutput.textContent = combinedOutput || `実行失敗 (HTTP ${res.status})`;
+      showToast('git pull origin main に失敗しました');
+    }
+  } catch (err) {
+    el.gitPullOutput.className = 'confirm-output is-error';
+    el.gitPullOutput.textContent = err.message || '通信エラーが発生しました';
+    showToast(`実行エラー: ${err.message}`);
+  } finally {
+    el.gitPullConfirmBtn.disabled = false;
+    el.gitPullConfirmBtn.dataset.running = 'false';
+    el.gitPullConfirmBtn.textContent = '再実行';
+    el.gitPullCancelBtn.disabled = false;
   }
 });
 

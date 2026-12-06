@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
 import { loadConfig } from './config.js';
-import { createWorkspace, listWorkspaces, openWorkspaceInIde } from './workspace-manager.js';
+import { createWorkspace, gitPullWorkspace, listWorkspaces, openWorkspaceInIde } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +31,7 @@ export function createAppServer(config, deps = {}) {
     listWorkspaces: deps.workspaceManager?.listWorkspaces || listWorkspaces,
     createWorkspace: deps.workspaceManager?.createWorkspace || createWorkspace,
     openWorkspaceInIde: deps.workspaceManager?.openWorkspaceInIde || openWorkspaceInIde,
+    gitPullWorkspace: deps.workspaceManager?.gitPullWorkspace || gitPullWorkspace,
   };
 
   function sendError(res, err, fallbackMsg) {
@@ -195,6 +196,25 @@ export function createAppServer(config, deps = {}) {
     }
   });
 
+  app.get('/api/usage', auth.requireAuth, async (req, res) => {
+    try {
+      const force = req.query?.refresh === '1' || req.query?.refresh === 'true';
+      const usage = await bridge.getUsage({ force });
+      res.json(usage);
+    } catch (err) {
+      sendError(res, err, 'Failed to read Gemini usage limits.');
+    }
+  });
+
+  app.post('/api/usage/refresh', auth.requireAuth, async (req, res) => {
+    try {
+      const usage = await bridge.getUsage({ force: true });
+      res.json(usage);
+    } catch (err) {
+      sendError(res, err, 'Failed to refresh Gemini usage limits.');
+    }
+  });
+
   app.get('/api/workspaces', auth.requireAuth, (req, res) => {
     try {
       const folders = wsMgr.listWorkspaces(workspaceRoot);
@@ -231,6 +251,20 @@ export function createAppServer(config, deps = {}) {
       res.json({ ok: true, ...created, opened: openAfterCreate });
     } catch (err) {
       sendError(res, err, 'Failed to create workspace.');
+    }
+  });
+
+  app.post('/api/workspaces/git-pull', auth.requireAuth, async (req, res) => {
+    try {
+      const currentWorkspace = bridge.getState().currentWorkspace;
+      if (!currentWorkspace) {
+        res.status(400).json({ error: 'IDE で開いている開発フォルダが取得できていません。' });
+        return;
+      }
+      const result = await wsMgr.gitPullWorkspace(currentWorkspace);
+      res.status(result.ok ? 200 : 400).json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to run git pull origin main.');
     }
   });
 

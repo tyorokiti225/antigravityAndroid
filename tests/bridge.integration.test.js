@@ -23,6 +23,7 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
   const tmpWsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-bridge-ws-'));
   fs.mkdirSync(path.join(tmpWsRoot, 'proj-a'));
   const openedCalls = [];
+  const gitPullCalls = [];
 
   const appServer = createAppServer(
     {
@@ -41,6 +42,18 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
         openWorkspaceInIde: (root, name) => {
           openedCalls.push({ root, name });
           return { ok: true, name, path: path.join(root, name) };
+        },
+        gitPullWorkspace: async (wsPath) => {
+          gitPullCalls.push(wsPath);
+          return {
+            ok: true,
+            path: wsPath,
+            command: 'git pull origin main',
+            shell: 'powershell',
+            exitCode: 0,
+            stdout: 'Already up to date.',
+            stderr: '',
+          };
         },
       },
     }
@@ -185,6 +198,25 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
     const switchData = await switchRes.json();
     assert.equal(switchData.currentModel, 'Gemini 4 Flash High');
 
+    // 5.6. Fetch Gemini hourly (5-hour) and weekly usage limits
+    const usageRes = await fetch(`${baseUrl}/api/usage`, { headers: { Cookie: cookieHeader } });
+    assert.equal(usageRes.status, 200);
+    const usageData = await usageRes.json();
+    assert.equal(usageData.available, true);
+    assert.equal(usageData.hourlyPercent, 78);
+    assert.equal(usageData.weeklyPercent, 64);
+    assert.equal(usageData.hourly?.mode, 'remaining');
+    assert.equal(usageData.weekly?.mode, 'remaining');
+
+    const usageRefreshRes = await fetch(`${baseUrl}/api/usage/refresh`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(usageRefreshRes.status, 200);
+    const usageRefreshData = await usageRefreshRes.json();
+    assert.equal(usageRefreshData.hourlyPercent, 78);
+    assert.equal(usageRefreshData.weeklyPercent, 64);
+
     // 6. Send message from mobile API -> reflected in mock IDE and pushed over WS
     const sendRes = await fetch(`${baseUrl}/api/message`, {
       method: 'POST',
@@ -245,6 +277,17 @@ test('bridge server integrates auth, CDP history sync, WS updates, message injec
     assert.equal(wsCreateRes.status, 200);
     assert.equal(fs.existsSync(path.join(tmpWsRoot, 'proj-b')), true);
     assert.equal(openedCalls.at(-1)?.name, 'proj-b');
+
+    const gitPullRes = await fetch(`${baseUrl}/api/workspaces/git-pull`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(gitPullRes.status, 200);
+    const gitPullData = await gitPullRes.json();
+    assert.equal(gitPullData.ok, true);
+    assert.equal(gitPullData.path, 'C:\\xampp\\htdocs\\antigravityanroid');
+    assert.equal(gitPullData.stdout, 'Already up to date.');
+    assert.deepEqual(gitPullCalls, ['C:\\xampp\\htdocs\\antigravityanroid']);
 
     const convListRes = await fetch(`${baseUrl}/api/conversations`, { headers: { Cookie: cookieHeader } });
     assert.equal(convListRes.status, 200);

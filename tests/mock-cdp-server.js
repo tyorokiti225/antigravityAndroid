@@ -425,6 +425,47 @@ export function createMockCdpServer({ port = 0, host = '127.0.0.1', delayChatIfr
 
   let openMenuNode = null;
   let openSubmenuNodes = [];
+  let openUsageDialogNode = null;
+
+  function closeUsageDialog() {
+    if (openUsageDialogNode) {
+      openUsageDialogNode.remove();
+      openUsageDialogNode = null;
+      notifyMutation();
+    }
+  }
+
+  function renderUsageDialog() {
+    closeUsageDialog();
+    const dialog = new MockNode('div', { role: 'dialog', 'aria-label': 'Models & Usage' });
+    const closeBtn = new MockNode('button', { 'aria-label': 'Close' }, 'Close');
+    closeBtn.addEventListener('click', () => closeUsageDialog());
+    const content = new MockNode(
+      'div',
+      {},
+      [
+        'Models & Usage',
+        'Gemini Models',
+        'Five Hour Limit Remaining',
+        '78%',
+        'Resets in 2h 15m',
+        'Weekly Limit Remaining',
+        '64%',
+        'Resets in 4d 3h',
+        'Claude and GPT models',
+        'Five Hour Limit Remaining',
+        '95%',
+        'Weekly Limit Remaining',
+        '90%',
+      ].join('\n')
+    );
+    dialog.appendChild(closeBtn);
+    dialog.appendChild(content);
+    openUsageDialogNode = dialog;
+    rootBody.appendChild(dialog);
+    bindOwner(dialog);
+    notifyMutation();
+  }
   function clearSubmenusFrom(startIndex = 0) {
     while (openSubmenuNodes.length > startIndex) {
       const node = openSubmenuNodes.pop();
@@ -522,6 +563,19 @@ export function createMockCdpServer({ port = 0, host = '127.0.0.1', delayChatIfr
       item.addEventListener('mouseenter', () => renderEffortSubmenu(modelName, false, 0));
       menu.appendChild(item);
     }
+
+    const viewUsageBtn = new MockNode(
+      'button',
+      {
+        'data-testid': 'model-selector-view-usage',
+      },
+      'View Usage'
+    );
+    viewUsageBtn.addEventListener('click', () => {
+      closeMenu();
+      renderUsageDialog();
+    });
+    menu.appendChild(viewUsageBtn);
 
     openMenuNode = menu;
     rootBody.appendChild(menu);

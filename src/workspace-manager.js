@@ -156,3 +156,88 @@ export function openWorkspaceInIde(rootDir, rawName, options = {}) {
 
   return { ok: true, name, path: targetPath };
 }
+
+/**
+ * Execute `git pull origin main` via PowerShell inside the currently open IDE workspace directory.
+ * @param {string} workspacePath
+ * @param {{ execRunner?: (cmd: string, args: string[], opts: object) => Promise<{ exitCode: number, stdout: string, stderr: string }>, platform?: string, skipFsCheck?: boolean }} [options]
+ */
+export async function gitPullWorkspace(workspacePath, options = {}) {
+  if (typeof workspacePath !== 'string' || !workspacePath.trim()) {
+    throw new Error('IDE で開いている開発フォルダが取得できません。');
+  }
+  const targetPath = workspacePath.trim();
+
+  if (!options.skipFsCheck) {
+    if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isDirectory()) {
+      throw new Error(`対象フォルダが見つかりません: ${targetPath}`);
+    }
+    if (!fs.existsSync(path.join(targetPath, '.git'))) {
+      throw new Error(`Git リポジトリではありません (.git が見つかりません): ${targetPath}`);
+    }
+  }
+
+  const platform = options.platform || process.platform;
+  const isWin = platform === 'win32';
+  const cmd = isWin ? 'powershell.exe' : 'git';
+  const args = isWin
+    ? ['-NoProfile', '-NonInteractive', '-Command', 'git pull origin main']
+    : ['pull', 'origin', 'main'];
+
+  const run =
+    typeof options.execRunner === 'function'
+      ? options.execRunner
+      : (command, commandArgs, spawnOpts) =>
+          new Promise((resolve, reject) => {
+            const child = spawn(command, commandArgs, {
+              ...spawnOpts,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              windowsHide: true,
+            });
+            let stdout = '';
+            let stderr = '';
+            let settled = false;
+            const timer = setTimeout(() => {
+              if (settled) return;
+              settled = true;
+              try {
+                child.kill();
+              } catch {}
+              reject(new Error('git pull origin main がタイムアウトしました (60秒)。'));
+            }, 60_000);
+
+            child.stdout.on('data', (chunk) => {
+              stdout += String(chunk);
+            });
+            child.stderr.on('data', (chunk) => {
+              stderr += String(chunk);
+            });
+            child.on('error', (err) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              reject(err);
+            });
+            child.on('close', (code) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(timer);
+              resolve({
+                exitCode: typeof code === 'number' ? code : 1,
+                stdout: stdout.trim(),
+                stderr: stderr.trim(),
+              });
+            });
+          });
+
+  const result = await run(cmd, args, { cwd: targetPath });
+  return {
+    ok: result.exitCode === 0,
+    path: targetPath,
+    command: 'git pull origin main',
+    shell: isWin ? 'powershell' : 'git',
+    exitCode: result.exitCode,
+    stdout: result.stdout || '',
+    stderr: result.stderr || '',
+  };
+}

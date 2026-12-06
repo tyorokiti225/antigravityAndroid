@@ -145,6 +145,25 @@ export const SELECTORS = {
     '[data-testid="model-selector-trigger"]',
   ],
   generatingIndicators: ['[aria-busy="true"]'],
+  usageTriggers: [
+    '[data-testid="model-selector-view-usage"]',
+    'button[aria-label*="View Usage" i]',
+    '[role="menuitem"][data-testid*="usage" i]',
+  ],
+  usageContainers: [
+    '[role="dialog"]',
+    '[data-testid*="usage-modal" i]',
+    '[data-testid*="usage-dialog" i]',
+    '[data-testid*="usage-panel" i]',
+    '[aria-label*="Usage" i]',
+  ],
+  usageCloseButtons: [
+    '[role="dialog"] button[aria-label*="Close" i]',
+    '[role="dialog"] button[data-testid*="close" i]',
+    '[role="dialog"] button[title*="Close" i]',
+    '[role="dialog"] button[aria-label*="閉じる"]',
+    'button[aria-label="Close"]',
+  ],
 };
 
 function serializeSelectors() {
@@ -1205,6 +1224,228 @@ export function buildCloseModelMenuScript() {
     }
     const stillOpen = Array.from(document.querySelectorAll('[role="menu"]')).some((m) => !isExcluded(m) && isVisible(m));
     return { closed: !stillOpen && (!trigger || trigger.el.getAttribute('aria-expanded') !== 'true') };
+  })()`;
+}
+
+/**
+ * Click the "View Usage" trigger inside the open model selector menu.
+ */
+export function buildClickViewUsageScript() {
+  return `(() => {
+    ${buildSharedHelpersSource()}
+    let target = null;
+    for (const sel of CFG.usageTriggers) {
+      try {
+        const list = document.querySelectorAll(sel);
+        for (const el of list) {
+          if (isVisible(el)) {
+            target = el;
+            break;
+          }
+        }
+      } catch {}
+      if (target) break;
+    }
+    if (!target) {
+      const candidates = Array.from(
+        document.querySelectorAll('[role="menu"] [role="menuitem"], [role="menu"] button, [role="menu"] a, button')
+      );
+      target = candidates.find((el) => {
+        if (!isVisible(el)) return false;
+        const text = (el.innerText || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        return text === 'view usage' || text.includes('view usage') || text.includes('models & usage') || text.includes('使用量');
+      }) || null;
+    }
+    if (!target) {
+      return { ok: false, error: 'View Usage trigger not found in model menu.' };
+    }
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
+      target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+    }
+    return { ok: true, label: (target.innerText || target.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim() };
+  })()`;
+}
+
+/**
+ * Parse Gemini hourly (5-hour) and weekly usage limit percentages from an open usage dialog/panel.
+ */
+export function buildReadUsageScript() {
+  return `(() => {
+    ${buildSharedHelpersSource()}
+
+    const clampPct = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return null;
+      return Math.max(0, Math.min(100, Math.round(n)));
+    };
+
+    const detectMode = (text) => {
+      const lower = String(text || '').toLowerCase();
+      if (/\\bused\\b|使用済|消費/.test(lower) && !/remaining|left|残/.test(lower)) {
+        return 'used';
+      }
+      return 'remaining';
+    };
+
+    const extractResetText = (text) => {
+      const m = String(text || '').match(/(?:resets?\\s+(?:in\\s+)?[^\\n|·•]+|リセット[^\\n|·•]+)/i);
+      return m ? m[0].replace(/\\s+/g, ' ').trim() : null;
+    };
+
+    const extractPctFromLines = (lines, keywordRegex) => {
+      for (let i = 0; i < lines.length; i++) {
+        if (!keywordRegex.test(lines[i])) continue;
+        const windowLines = lines.slice(i, Math.min(lines.length, i + 4));
+        const joined = windowLines.join(' ');
+        const pctMatch = joined.match(/(\\d{1,3}(?:\\.\\d+)?)\\s*%/);
+        if (pctMatch) {
+          return {
+            percent: clampPct(pctMatch[1]),
+            mode: detectMode(joined),
+            resetText: extractResetText(joined),
+            rawLine: lines[i],
+          };
+        }
+      }
+      return null;
+    };
+
+    const sliceGeminiLines = (allLines) => {
+      let startIdx = -1;
+      for (let i = 0; i < allLines.length; i++) {
+        const l = allLines[i].toLowerCase();
+        if (l.includes('gemini')) {
+          startIdx = i;
+          break;
+        }
+      }
+      if (startIdx === -1) return allLines;
+      let endIdx = allLines.length;
+      for (let i = startIdx + 1; i < allLines.length; i++) {
+        const l = allLines[i].toLowerCase();
+        if (/(claude|gpt|partner|anthropic|openai|third[- ]party)/i.test(l) && !l.includes('gemini')) {
+          endIdx = i;
+          break;
+        }
+      }
+      return allLines.slice(startIdx, endIdx);
+    };
+
+    const findUsageRoot = () => {
+      const candidates = [];
+      for (const sel of CFG.usageContainers) {
+        try {
+          const list = Array.from(document.querySelectorAll(sel)).filter((el) => isVisible(el));
+          for (const el of list) {
+            if (!candidates.includes(el)) candidates.push(el);
+          }
+        } catch {}
+      }
+      for (const el of candidates) {
+        const txt = (el.innerText || el.textContent || '').trim();
+        if (!txt) continue;
+        const lower = txt.toLowerCase();
+        if (
+          (lower.includes('%') || el.querySelector('[role="progressbar"][aria-valuenow]')) &&
+          /(usage|quota|limit|remaining|weekly|five hour|5[- ]?hour|使用量|上限)/i.test(lower)
+        ) {
+          return el;
+        }
+      }
+      return null;
+    };
+
+    const root = findUsageRoot();
+    if (!root) {
+      return { ready: false };
+    }
+
+    const fullText = (root.innerText || root.textContent || '').trim();
+    const allLines = fullText
+      .split(/\\r?\\n+/)
+      .map((l) => l.replace(/\\s+/g, ' ').trim())
+      .filter(Boolean);
+
+    const geminiLines = sliceGeminiLines(allLines);
+
+    const hourlyRegex = /(five\\s*hour|5[\\s-]*h(?:our|r)?|hourly|session|5時間|時間単位)/i;
+    const weeklyRegex = /(weekly|week\\b|7[\\s-]*d(?:ay)?|週次|週間|週の上限|週)/i;
+
+    let hourly = extractPctFromLines(geminiLines, hourlyRegex);
+    let weekly = extractPctFromLines(geminiLines, weeklyRegex);
+
+    // Fallback: inspect aria-valuenow progressbars inside the usage root if text lacked '%'
+    if ((!hourly || !weekly) && typeof root.querySelectorAll === 'function') {
+      const bars = Array.from(root.querySelectorAll('[role="progressbar"][aria-valuenow]')).filter((b) => isVisible(b));
+      for (const bar of bars) {
+        const val = clampPct(bar.getAttribute('aria-valuenow'));
+        if (val === null) continue;
+        const ctxText = (
+          (bar.getAttribute('aria-label') || '') +
+          ' ' +
+          (bar.parentElement?.innerText || bar.parentElement?.textContent || '')
+        ).replace(/\\s+/g, ' ').trim();
+        if (/(claude|gpt|partner|anthropic|openai)/i.test(ctxText) && !/gemini/i.test(ctxText)) {
+          continue;
+        }
+        if (!hourly && hourlyRegex.test(ctxText)) {
+          hourly = { percent: val, mode: detectMode(ctxText), resetText: extractResetText(ctxText), rawLine: ctxText };
+        } else if (!weekly && weeklyRegex.test(ctxText)) {
+          weekly = { percent: val, mode: detectMode(ctxText), resetText: extractResetText(ctxText), rawLine: ctxText };
+        }
+      }
+    }
+
+    const ready = Boolean(hourly || weekly);
+    return {
+      ready,
+      hourly,
+      weekly,
+      hourlyPercent: hourly ? hourly.percent : null,
+      weeklyPercent: weekly ? weekly.percent : null,
+      rawSummary: geminiLines.slice(0, 12).join(' | ').slice(0, 400),
+      fetchedAt: new Date().toISOString(),
+    };
+  })()`;
+}
+
+/**
+ * Close any open usage dialog safely without sending Escape to the IDE chat.
+ */
+export function buildCloseUsageModalScript() {
+  return `(() => {
+    ${buildSharedHelpersSource()}
+    const dispatchSafeClick = (el) => {
+      if (!el) return;
+      for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click']) {
+        el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window }));
+      }
+    };
+    for (const sel of CFG.usageCloseButtons) {
+      try {
+        const list = document.querySelectorAll(sel);
+        for (const btn of list) {
+          if (isVisible(btn)) {
+            dispatchSafeClick(btn);
+            return { closed: true, method: 'button' };
+          }
+        }
+      } catch {}
+    }
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"]')).filter((d) => isVisible(d));
+    if (dialogs.length > 0) {
+      const closeBtn = Array.from(dialogs[0].querySelectorAll('button')).find((b) => {
+        if (!isVisible(b)) return false;
+        const txt = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim().toLowerCase();
+        return txt === 'close' || txt === '×' || txt === 'x' || txt === '閉じる' || txt === 'done';
+      });
+      if (closeBtn) {
+        dispatchSafeClick(closeBtn);
+        return { closed: true, method: 'dialog-button' };
+      }
+    }
+    const stillOpen = Array.from(document.querySelectorAll('[role="dialog"]')).some((d) => isVisible(d));
+    return { closed: !stillOpen };
   })()`;
 }
 

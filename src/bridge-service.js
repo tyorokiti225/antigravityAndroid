@@ -7,7 +7,9 @@ import {
   buildClickEffortOptionScript,
   buildClickModelOptionScript,
   buildClickSubmenuItemScript,
+  buildClickViewUsageScript,
   buildCloseModelMenuScript,
+  buildCloseUsageModalScript,
   buildDomEnterFallbackScript,
   buildExtractStateScript,
   buildFallbackInsertTextScript,
@@ -22,6 +24,7 @@ import {
   buildReadInputTextScript,
   buildReadModelMenuScript,
   buildReadSubmenuAtLevelScript,
+  buildReadUsageScript,
   buildSelectConversationScript,
   buildSubmitScript,
 } from './selectors.js';
@@ -40,6 +43,7 @@ function createEmptyState() {
     inputSelector: null,
     currentModel: null,
     currentWorkspace: null,
+    usage: null,
     isGenerating: false,
     actions: [],
     messages: [],
@@ -54,6 +58,7 @@ function hashStatePayload(state) {
     hasInput: state.hasInput,
     currentModel: state.currentModel,
     currentWorkspace: state.currentWorkspace,
+    usage: state.usage,
     isGenerating: state.isGenerating,
     actions: state.actions,
     messages: state.messages,
@@ -201,6 +206,7 @@ export class BridgeService extends EventEmitter {
         inputSelector: raw.inputSelector || null,
         currentModel: raw.currentModel ? String(raw.currentModel) : null,
         currentWorkspace: raw.currentWorkspace ? String(raw.currentWorkspace) : null,
+        usage: this.state.usage || null,
         isGenerating: Boolean(raw.isGenerating),
         actions: Array.isArray(raw.actions)
           ? raw.actions.map((a) => ({
@@ -558,6 +564,80 @@ export class BridgeService extends EventEmitter {
           currentModel: latestState?.currentModel || null,
         };
       } finally {
+        await this.closeModelMenuSafely();
+      }
+    });
+  }
+
+  /**
+   * Read Gemini hourly (5-hour) and weekly usage limit percentages from the IDE Usage modal.
+   * @param {{ force?: boolean }} [options]
+   */
+  async getUsage({ force = false } = {}) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+
+    const cached = this.state.usage;
+    if (!force && cached && cached.fetchedAt) {
+      const ageMs = Date.now() - Date.parse(cached.fetchedAt);
+      if (Number.isFinite(ageMs) && ageMs < 60_000) {
+        return cached;
+      }
+    }
+
+    return this.withModelMenuLock(async () => {
+      let openedDialogByUs = false;
+      try {
+        let parsed = await this.cdp.evaluate(buildReadUsageScript());
+
+        if (!parsed || !parsed.ready) {
+          const opened = await this.cdp.evaluate(buildOpenModelMenuScript());
+          if (!opened || !opened.ok) {
+            throw new Error(opened?.error || 'Model selector trigger not found.');
+          }
+          await sleep(220);
+
+          const clicked = await this.cdp.evaluate(buildClickViewUsageScript());
+          if (!clicked || !clicked.ok) {
+            throw new Error(clicked?.error || 'View Usage button not found.');
+          }
+          openedDialogByUs = true;
+
+          for (let attempt = 0; attempt < 8; attempt++) {
+            await sleep(120);
+            const readRes = await this.cdp.evaluate(buildReadUsageScript());
+            if (readRes && readRes.ready) {
+              parsed = readRes;
+              break;
+            }
+          }
+        }
+
+        const usage = {
+          available: Boolean(parsed && parsed.ready),
+          hourlyPercent: typeof parsed?.hourlyPercent === 'number' ? parsed.hourlyPercent : null,
+          weeklyPercent: typeof parsed?.weeklyPercent === 'number' ? parsed.weeklyPercent : null,
+          hourly: parsed?.hourly || null,
+          weekly: parsed?.weekly || null,
+          rawSummary: parsed?.rawSummary || '',
+          fetchedAt: parsed?.fetchedAt || new Date().toISOString(),
+        };
+
+        const nextState = {
+          ...this.state,
+          usage,
+        };
+        this.state = nextState;
+        this.lastHash = hashStatePayload(nextState);
+        this.emit('state', this.state);
+        return usage;
+      } finally {
+        if (openedDialogByUs) {
+          try {
+            await this.cdp.evaluate(buildCloseUsageModalScript());
+          } catch {}
+        }
         await this.closeModelMenuSafely();
       }
     });

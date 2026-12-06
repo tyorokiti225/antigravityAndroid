@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   createWorkspace,
+  gitPullWorkspace,
   listWorkspaces,
   openWorkspaceInIde,
   resolveSafeChildPath,
@@ -47,6 +48,34 @@ test('listWorkspaces, createWorkspace, and openWorkspaceInIde manage folders saf
     assert.equal(res.ok, true);
     assert.equal(launched.length, 1);
     assert.deepEqual(launched[0].args, ['--reuse-window', created.path]);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('gitPullWorkspace validates target folder and runs powershell git pull origin main on Windows', async () => {
+  await assert.rejects(() => gitPullWorkspace(''), /開発フォルダ/);
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-gitpull-'));
+  try {
+    await assert.rejects(() => gitPullWorkspace(tmpRoot), /\.git/);
+    fs.mkdirSync(path.join(tmpRoot, '.git'));
+
+    const calls = [];
+    const res = await gitPullWorkspace(tmpRoot, {
+      platform: 'win32',
+      execRunner: async (cmd, args, opts) => {
+        calls.push({ cmd, args, opts });
+        return { exitCode: 0, stdout: 'Already up to date.', stderr: '' };
+      },
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.shell, 'powershell');
+    assert.equal(res.stdout, 'Already up to date.');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, 'powershell.exe');
+    assert.deepEqual(calls[0].args, ['-NoProfile', '-NonInteractive', '-Command', 'git pull origin main']);
+    assert.equal(calls[0].opts.cwd, tmpRoot);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
