@@ -1,0 +1,636 @@
+import crypto from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { CdpClient } from './cdp-client.js';
+import { sanitizeHtml } from './sanitizer.js';
+import {
+  buildClickActionScript,
+  buildClickEffortOptionScript,
+  buildClickModelOptionScript,
+  buildClickSubmenuItemScript,
+  buildCloseModelMenuScript,
+  buildDomEnterFallbackScript,
+  buildExtractStateScript,
+  buildFallbackInsertTextScript,
+  buildFocusModelRowScript,
+  buildHoverMenuItemInLevelScript,
+  buildInstallObserverScript,
+  buildListConversationsScript,
+  buildNewConversationScript,
+  buildOpenModelMenuScript,
+  buildPrepareInputScript,
+  buildReadEffortSubmenuScript,
+  buildReadInputTextScript,
+  buildReadModelMenuScript,
+  buildReadSubmenuAtLevelScript,
+  buildSelectConversationScript,
+  buildSubmitScript,
+} from './selectors.js';
+
+const MAX_MESSAGE_LENGTH = 20000;
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createEmptyState() {
+  return {
+    hasContainer: false,
+    containerSelector: null,
+    hasInput: false,
+    inputSelector: null,
+    currentModel: null,
+    currentWorkspace: null,
+    isGenerating: false,
+    actions: [],
+    messages: [],
+    snapshotHtml: '',
+    updatedAt: null,
+  };
+}
+
+function hashStatePayload(state) {
+  const canonical = JSON.stringify({
+    hasContainer: state.hasContainer,
+    hasInput: state.hasInput,
+    currentModel: state.currentModel,
+    currentWorkspace: state.currentWorkspace,
+    isGenerating: state.isGenerating,
+    actions: state.actions,
+    messages: state.messages,
+    snapshotHtml: state.snapshotHtml,
+  });
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
+/**
+ * Coordinates CDP polling, DOM sanitization, message injection, action clicks, and model selection.
+ */
+export class BridgeService extends EventEmitter {
+  /**
+   * @param {object} config
+   * @param {{ cdpClient?: CdpClient }} [deps]
+   */
+  constructor(config, deps = {}) {
+    super();
+    this.config = config;
+    this.cdp =
+      deps.cdpClient ||
+      new CdpClient({
+        cdpHost: config.cdpHost,
+        cdpPort: config.cdpPort,
+        targetUrlHints: config.targetUrlHints,
+      });
+
+    this.pollIntervalMs = config.pollIntervalMs || 500;
+    this.pollTimer = null;
+    this.polling = false;
+    this.modelMenuBusy = false;
+    this.modelMenuQueue = Promise.resolve();
+    this.lastVersion = -1;
+    this.lastHash = '';
+    this.missCount = 0;
+    this.state = createEmptyState();
+
+    this.cdp.on('status', (status) => {
+      this.emit('status', status);
+    });
+
+    this.cdp.on('connected', () => {
+      this.lastVersion = -1;
+      this.missCount = 0;
+      this.installObserverAndRefresh().catch(() => {});
+    });
+  }
+
+  async start() {
+    this.startPolling();
+    try {
+      await this.cdp.connect();
+    } catch {
+      // CdpClient schedules automatic reconnects when IDE is not yet open.
+    }
+  }
+
+  startPolling() {
+    if (this.pollTimer) return;
+    this.pollTimer = setInterval(() => {
+      this.poll(false).catch(() => {});
+    }, this.pollIntervalMs);
+  }
+
+  stopPolling() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  async installObserverAndRefresh() {
+    if (this.cdp.state !== 'connected') return;
+    try {
+      await this.cdp.evaluate(buildInstallObserverScript());
+    } catch {}
+    await this.poll(true);
+  }
+
+  /**
+   * Poll IDE DOM for changes and emit 'state' when updated.
+   * @param {boolean} [force=false]
+   */
+  async poll(force = false) {
+    if (this.polling || this.modelMenuBusy || this.cdp.state !== 'connected') {
+      return this.state;
+    }
+    this.polling = true;
+    let shouldSwitchTarget = false;
+    try {
+      const versionArg = force ? -1 : this.lastVersion;
+      const raw = await this.cdp.evaluate(buildExtractStateScript(versionArg));
+      if (!raw) {
+        return this.state;
+      }
+      if (raw.unchanged && !force) {
+        if (!this.state.hasContainer && !this.state.hasInput) {
+          this.missCount += 1;
+          if (this.missCount % 3 === 0 && typeof this.cdp.hasBetterTarget === 'function') {
+            const check = await this.cdp.hasBetterTarget();
+            if (check && check.found) {
+              this.missCount = 0;
+              shouldSwitchTarget = true;
+            }
+          }
+        }
+        return this.state;
+      }
+
+      if (typeof raw.version === 'number') {
+        this.lastVersion = raw.version;
+      }
+
+      if (!raw.hasContainer && !raw.hasInput) {
+        this.missCount += 1;
+        if (this.missCount % 3 === 0 && typeof this.cdp.hasBetterTarget === 'function') {
+          const check = await this.cdp.hasBetterTarget();
+          if (check && check.found) {
+            this.missCount = 0;
+            shouldSwitchTarget = true;
+            return this.state;
+          }
+        }
+        if (this.missCount % 4 === 0) {
+          await this.cdp.findBestContext().catch(() => {});
+          await this.cdp.evaluate(buildInstallObserverScript()).catch(() => {});
+        }
+      } else {
+        this.missCount = 0;
+      }
+
+      const sanitizedMessages = Array.isArray(raw.messages)
+        ? raw.messages.map((m) => ({
+            id: String(m.id || ''),
+            role: m.role === 'user' ? 'user' : 'assistant',
+            html: sanitizeHtml(m.html || ''),
+            text: String(m.text || ''),
+          }))
+        : [];
+
+      const nextState = {
+        hasContainer: Boolean(raw.hasContainer),
+        containerSelector: raw.containerSelector || null,
+        hasInput: Boolean(raw.hasInput),
+        inputSelector: raw.inputSelector || null,
+        currentModel: raw.currentModel ? String(raw.currentModel) : null,
+        currentWorkspace: raw.currentWorkspace ? String(raw.currentWorkspace) : null,
+        isGenerating: Boolean(raw.isGenerating),
+        actions: Array.isArray(raw.actions)
+          ? raw.actions.map((a) => ({
+              id: String(a.id || ''),
+              label: String(a.label || ''),
+              category: String(a.category || 'approve'),
+            }))
+          : [],
+        messages: sanitizedMessages,
+        snapshotHtml: sanitizeHtml(raw.snapshotHtml || ''),
+        updatedAt: raw.updatedAt || new Date().toISOString(),
+      };
+
+      const nextHash = hashStatePayload(nextState);
+      if (nextHash !== this.lastHash) {
+        this.lastHash = nextHash;
+        this.state = nextState;
+        this.emit('state', this.state);
+      }
+      return this.state;
+    } catch {
+      return this.state;
+    } finally {
+      this.polling = false;
+      if (shouldSwitchTarget) {
+        this.cdp.reconnect().catch(() => {});
+      }
+    }
+  }
+
+  async refresh() {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    return this.poll(true);
+  }
+
+  async reconnect() {
+    this.lastVersion = -1;
+    await this.cdp.reconnect();
+    return this.getStatus();
+  }
+
+  /**
+   * Inject a text prompt into the IDE chat input and trigger submission.
+   * @param {string} rawText
+   */
+  async sendMessage(rawText) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    if (typeof rawText !== 'string') {
+      throw new Error('Message text must be a string.');
+    }
+    const text = rawText.trim();
+    if (!text) {
+      throw new Error('Message cannot be empty.');
+    }
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      throw new Error(`Message exceeds maximum length (${MAX_MESSAGE_LENGTH} characters).`);
+    }
+
+    const prep = await this.cdp.evaluate(buildPrepareInputScript());
+    if (!prep || !prep.ok) {
+      throw new Error(prep?.error || 'Could not locate chat input editor in IDE.');
+    }
+
+    let insertedViaCdp = false;
+    try {
+      await this.cdp.insertText(text);
+      const readBack = await this.cdp.evaluate(buildReadInputTextScript());
+      if (typeof readBack === 'string' && readBack.length > 0) {
+        insertedViaCdp = true;
+      }
+    } catch {
+      insertedViaCdp = false;
+    }
+
+    if (!insertedViaCdp) {
+      const fallback = await this.cdp.evaluate(buildFallbackInsertTextScript(text));
+      if (!fallback || !fallback.ok) {
+        throw new Error(fallback?.error || 'Failed to insert text into chat input.');
+      }
+    }
+
+    await sleep(80);
+
+    const submitResult = await this.cdp.evaluate(buildSubmitScript());
+    if (!submitResult || !submitResult.ok) {
+      throw new Error(submitResult?.error || 'Failed to submit chat message.');
+    }
+
+    if (submitResult.method === 'enter') {
+      await this.cdp.pressEnter().catch(() => {});
+      await sleep(60);
+      const remaining = await this.cdp.evaluate(buildReadInputTextScript()).catch(() => '');
+      if (typeof remaining === 'string' && remaining.trim().length > 0) {
+        await this.cdp.evaluate(buildDomEnterFallbackScript()).catch(() => {});
+      }
+    }
+
+    setTimeout(() => {
+      this.poll(true).catch(() => {});
+    }, 200);
+
+    return {
+      ok: true,
+      method: submitResult.method,
+    };
+  }
+
+  /**
+   * Click an IDE action button (Approve / Reject / Stop).
+   * @param {string} actionId
+   * @param {string} [label]
+   */
+  async clickAction(actionId, label = '') {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    if (!actionId && !label) {
+      throw new Error('Either actionId or label is required.');
+    }
+
+    const res = await this.cdp.evaluate(buildClickActionScript(actionId, label));
+    if (!res || !res.ok) {
+      throw new Error(res?.error || 'Failed to click action button.');
+    }
+
+    setTimeout(() => {
+      this.poll(true).catch(() => {});
+    }, 150);
+
+    return res;
+  }
+
+  withModelMenuLock(fn) {
+    const next = this.modelMenuQueue.then(async () => {
+      this.modelMenuBusy = true;
+      try {
+        return await fn();
+      } finally {
+        this.modelMenuBusy = false;
+      }
+    });
+    this.modelMenuQueue = next.catch(() => {});
+    return next;
+  }
+
+  async closeModelMenuSafely() {
+    try {
+      const first = await this.cdp.evaluate(buildCloseModelMenuScript());
+      if (first && first.closed === false) {
+        await sleep(80);
+        await this.cdp.evaluate(buildCloseModelMenuScript());
+      }
+    } catch {}
+  }
+
+  async openMenuPath(pathLabels) {
+    let lastSubData = null;
+    for (let level = 0; level < pathLabels.length; level++) {
+      const label = pathLabels[level];
+      const hoverRes = await this.cdp.evaluate(buildHoverMenuItemInLevelScript(level, label));
+      if (!hoverRes || !hoverRes.ok) {
+        throw new Error(hoverRes?.error || `Failed to open submenu for "${label}".`);
+      }
+      if (typeof this.cdp.moveMouse === 'function' && Number.isFinite(hoverRes.x) && Number.isFinite(hoverRes.y)) {
+        await this.cdp.moveMouse(hoverRes.x, hoverRes.y).catch(() => {});
+      }
+
+      const expectedMenuCount = level + 2;
+      let readyData = null;
+      for (let attempt = 0; attempt < 6; attempt++) {
+        await sleep(90);
+        const sub = await this.cdp.evaluate(buildReadSubmenuAtLevelScript(expectedMenuCount));
+        if (sub && sub.ready) {
+          readyData = sub;
+          break;
+        }
+      }
+      if (!readyData) {
+        throw new Error(`Submenu for "${label}" did not open.`);
+      }
+      lastSubData = readyData;
+    }
+    return lastSubData;
+  }
+
+  async listSubmenu(pathLabels) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    const cleanPath = Array.isArray(pathLabels) ? pathLabels.map((p) => String(p).trim()).filter(Boolean) : [];
+    if (cleanPath.length === 0) {
+      return this.listModels();
+    }
+
+    return this.withModelMenuLock(async () => {
+      const opened = await this.cdp.evaluate(buildOpenModelMenuScript());
+      if (!opened || !opened.ok) {
+        throw new Error(opened?.error || 'Model selector trigger not found.');
+      }
+
+      try {
+        await sleep(220);
+        const subData = await this.openMenuPath(cleanPath);
+        return {
+          path: cleanPath,
+          kind: subData?.kind || 'models',
+          items: Array.isArray(subData?.items) ? subData.items : [],
+        };
+      } finally {
+        await this.closeModelMenuSafely();
+      }
+    });
+  }
+
+  async openEffortSubmenu(index, label) {
+    const focusRes = await this.cdp.evaluate(buildFocusModelRowScript(index, label));
+    if (!focusRes || !focusRes.ok) {
+      throw new Error(focusRes?.error || 'Failed to focus model row.');
+    }
+    if (typeof this.cdp.moveMouse === 'function' && Number.isFinite(focusRes.x) && Number.isFinite(focusRes.y)) {
+      await this.cdp.moveMouse(focusRes.x, focusRes.y).catch(() => {});
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      await sleep(90);
+      const sub = await this.cdp.evaluate(buildReadEffortSubmenuScript());
+      if (sub && Array.isArray(sub.efforts) && sub.efforts.length > 0) {
+        return sub.efforts;
+      }
+    }
+    return [];
+  }
+
+  /**
+   * Open the IDE model selector menu briefly, read available options/toggles, and close it.
+   */
+  async listModels() {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+
+    return this.withModelMenuLock(async () => {
+      const opened = await this.cdp.evaluate(buildOpenModelMenuScript());
+      if (!opened || !opened.ok) {
+        throw new Error(opened?.error || 'Model selector trigger not found.');
+      }
+
+      try {
+        await sleep(220);
+        const menuData = await this.cdp.evaluate(buildReadModelMenuScript());
+        return {
+          currentModel: menuData?.currentModel || opened.currentModel || this.state.currentModel,
+          items: Array.isArray(menuData?.items) ? menuData.items : [],
+        };
+      } finally {
+        await this.closeModelMenuSafely();
+      }
+    });
+  }
+
+  /**
+   * Read available effort levels (Low / Medium / High / Extra High) for a model row.
+   * @param {{ index?: number, label?: string }} target
+   */
+  async listModelEfforts({ index, label = '' } = {}) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    if (!index && !label) {
+      throw new Error('Either model index or label is required.');
+    }
+
+    return this.withModelMenuLock(async () => {
+      const opened = await this.cdp.evaluate(buildOpenModelMenuScript());
+      if (!opened || !opened.ok) {
+        throw new Error(opened?.error || 'Model selector trigger not found.');
+      }
+
+      try {
+        await sleep(220);
+        await this.cdp.evaluate(buildReadModelMenuScript());
+        const efforts = await this.openEffortSubmenu(index, label);
+        return { label, efforts };
+      } finally {
+        await this.closeModelMenuSafely();
+      }
+    });
+  }
+
+  /**
+   * Open the IDE model selector menu and click the chosen model, effort level, or Orchestrator path.
+   * @param {{ index?: number, label?: string, effort?: string, path?: string[] }} selection
+   */
+  async selectModel({ index, label = '', effort = '', path = null } = {}) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    const cleanPath = Array.isArray(path) ? path.map((p) => String(p).trim()).filter(Boolean) : [];
+    if (!index && !label && cleanPath.length === 0) {
+      throw new Error('Either model index, label, or path is required.');
+    }
+
+    return this.withModelMenuLock(async () => {
+      const opened = await this.cdp.evaluate(buildOpenModelMenuScript());
+      if (!opened || !opened.ok) {
+        throw new Error(opened?.error || 'Model selector trigger not found.');
+      }
+
+      try {
+        await sleep(220);
+
+        let clicked;
+        if (cleanPath.length > 0) {
+          await this.openMenuPath(cleanPath);
+          const targetOption = effort && String(effort).trim() ? String(effort).trim() : String(label).trim();
+          if (!targetOption) {
+            throw new Error('Target option or effort is required for submenu selection.');
+          }
+          clicked = await this.cdp.evaluate(buildClickSubmenuItemScript(targetOption));
+        } else if (effort && String(effort).trim()) {
+          await this.cdp.evaluate(buildReadModelMenuScript());
+          const efforts = await this.openEffortSubmenu(index, label);
+          if (efforts.length === 0) {
+            throw new Error(`No effort submenu options found for "${label}".`);
+          }
+          clicked = await this.cdp.evaluate(buildClickEffortOptionScript(effort));
+        } else {
+          await this.cdp.evaluate(buildReadModelMenuScript());
+          clicked = await this.cdp.evaluate(buildClickModelOptionScript(index, label));
+        }
+
+        if (!clicked || !clicked.ok) {
+          throw new Error(clicked?.error || 'Failed to select model option.');
+        }
+
+        await sleep(180);
+        await this.closeModelMenuSafely();
+        this.modelMenuBusy = false;
+        const latestState = await this.poll(true);
+
+        const displayName =
+          cleanPath.length > 0
+            ? `${cleanPath.join(' › ')} (${clicked.clickedLabel})`
+            : effort
+              ? `${label} (${clicked.clickedLabel})`
+              : clicked.clickedLabel;
+
+        return {
+          ok: true,
+          clickedLabel: displayName,
+          kind: clicked.kind || 'option',
+          currentModel: latestState?.currentModel || null,
+        };
+      } finally {
+        await this.closeModelMenuSafely();
+      }
+    });
+  }
+
+  async listConversations() {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    const res = await this.cdp.evaluate(buildListConversationsScript());
+    return {
+      conversations: Array.isArray(res?.conversations) ? res.conversations : [],
+    };
+  }
+
+  async selectConversation({ id = '', href = '' } = {}) {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    if (!id && !href) {
+      throw new Error('Conversation id or href is required.');
+    }
+    const res = await this.cdp.evaluate(buildSelectConversationScript(id, href));
+    if (!res || !res.ok) {
+      throw new Error(res?.error || 'Failed to switch conversation.');
+    }
+    setTimeout(() => {
+      this.poll(true).catch(() => {});
+    }, 250);
+    return res;
+  }
+
+  async newConversation() {
+    if (this.cdp.state !== 'connected') {
+      throw new Error('Antigravity IDE is not connected via CDP.');
+    }
+    const res = await this.cdp.evaluate(buildNewConversationScript());
+    if (!res || !res.ok) {
+      throw new Error(res?.error || 'Failed to start new conversation.');
+    }
+    setTimeout(() => {
+      this.poll(true).catch(() => {});
+    }, 250);
+    return res;
+  }
+
+  scheduleTargetRescan() {
+    for (const delay of [2000, 4500]) {
+      setTimeout(async () => {
+        try {
+          if (typeof this.cdp.hasBetterTarget === 'function') {
+            const check = await this.cdp.hasBetterTarget();
+            if (check && check.found) {
+              await this.cdp.reconnect();
+              return;
+            }
+          }
+          await this.poll(true);
+        } catch {}
+      }, delay);
+    }
+  }
+
+  getStatus() {
+    return this.cdp.getStatus();
+  }
+
+  getState() {
+    return this.state;
+  }
+
+  stop() {
+    this.stopPolling();
+    this.cdp.close();
+  }
+}

@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import WebSocket from 'ws';
+import { createAppServer } from '../src/server.js';
+import { createMockCdpServer } from './mock-cdp-server.js';
+
+async function waitFor(predicate, timeoutMs = 4000, intervalMs = 50) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const val = await predicate();
+    if (val) return val;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error('Timed out waiting for condition.');
+}
+
+test('bridge server integrates auth, CDP history sync, WS updates, message injection, and action clicks', async () => {
+  const mockCdp = createMockCdpServer({ port: 0 });
+  const cdpPort = await mockCdp.start();
+  const tmpWsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-bridge-ws-'));
+  fs.mkdirSync(path.join(tmpWsRoot, 'proj-a'));
+  const openedCalls = [];
+
+  const appServer = createAppServer(
+    {
+      host: '127.0.0.1',
+      port: 0,
+      cdpHost: '127.0.0.1',
+      cdpPort,
+      password: 'TestBridgePassword!2026',
+      pollIntervalMs: 100,
+      sessionTtlMs: 60000,
+      workspaceRoot: tmpWsRoot,
+      targetUrlHints: ['workbench', 'antigravity'],
+    },
+    {
+      workspaceManager: {
+        openWorkspaceInIde: (root, name) => {
+          openedCalls.push({ root, name });
+          return { ok: true, name, path: path.join(root, name) };
+        },
+      },
+    }
+  );
+
+  const addr = await appServer.start();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    // 1. Unauthenticated requests must be rejected
+    const unauthState = await fetch(`${baseUrl}/api/state`);
+    assert.equal(unauthState.status, 401);
+
+    // 2. Wrong password returns 401
+    const badLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'wrong-password' }),
+    });
+    assert.equal(badLogin.status, 401);
+
+    // 3. Correct password sets session cookie
+    const goodLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'TestBridgePassword!2026' }),
+    });
+    assert.equal(goodLogin.status, 200);
+    const setCookie = goodLogin.headers.get('set-cookie');
+    assert.ok(setCookie && setCookie.includes('ag_bridge_session='));
+    const cookieHeader = setCookie.split(';')[0];
+
+    // 4. WebSocket without auth fails with 401
+    await assert.rejects(
+      () =>
+        new Promise((resolve, reject) => {
+          const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws`);
+          ws.on('open', () => {
+            ws.close();
+            resolve();
+          });
+          ws.on('unexpected-response', (_req, res) => {
+            reject(new Error(`WS_${res.statusCode}`));
+          });
+          ws.on('error', reject);
+        }),
+      /WS_401/
+    );
+
+    // 5. Authenticated WebSocket receives initial state & live updates
+    const wsEvents = [];
+    const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws`, {
+      headers: { Cookie: cookieHeader },
+    });
+    await new Promise((resolve, reject) => {
+      ws.once('open', resolve);
+      ws.once('error', reject);
+    });
+    ws.on('message', (raw) => {
+      wsEvents.push(JSON.parse(String(raw)));
+    });
+
+    // Wait for initial connected state with seeded messages & actions
+    const stateRes = await waitFor(async () => {
+      const r = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookieHeader } });
+      const data = await r.json();
+      if (data.status?.state === 'connected' && data.state?.messages?.length >= 2) {
+        return data;
+      }
+      return null;
+    });
+
+    assert.equal(stateRes.status.state, 'connected');
+    assert.ok(stateRes.status.targetUrl.includes('extensionView=true'));
+    assert.equal(stateRes.state.currentModel, 'Orchestrator Gemini 4 Neon High');
+    assert.equal(stateRes.state.messages[0].role, 'user');
+    assert.equal(stateRes.state.messages[1].role, 'assistant');
+    assert.ok(stateRes.state.actions.some((a) => a.category === 'approve' && a.label === 'Approve'));
+    assert.ok(stateRes.state.actions.some((a) => a.category === 'reject' && a.label === 'Reject'));
+    assert.ok(stateRes.state.actions.some((a) => a.category === 'stop' && a.label === 'Stop'));
+
+    // 5.5. List models, multi-level Orchestrator submenu, effort levels & switch model + effort
+    const modelsRes = await fetch(`${baseUrl}/api/models`, { headers: { Cookie: cookieHeader } });
+    assert.equal(modelsRes.status, 200);
+    const modelsData = await modelsRes.json();
+    assert.equal(modelsData.currentModel, 'Orchestrator Gemini 4 Neon High');
+    const orchRow = modelsData.items.find((i) => i.label === 'Orchestrator');
+    assert.ok(orchRow && orchRow.selected && orchRow.hasSubmenu && orchRow.kind === 'orchestrator-group');
+    const flashRow = modelsData.items.find((i) => i.label === 'Gemini 4 Flash');
+    assert.ok(flashRow && flashRow.hasSubmenu);
+
+    const orchModelsRes = await fetch(`${baseUrl}/api/models/submenu?path=Orchestrator`, {
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(orchModelsRes.status, 200);
+    const orchModelsData = await orchModelsRes.json();
+    assert.equal(orchModelsData.kind, 'models');
+    assert.ok(orchModelsData.items.some((m) => m.label === 'Gemini 4 Neon' && m.hasSubmenu));
+
+    const orchEffortsRes = await fetch(
+      `${baseUrl}/api/models/submenu?path=${encodeURIComponent('Orchestrator,Gemini 4 Neon')}`,
+      { headers: { Cookie: cookieHeader } }
+    );
+    assert.equal(orchEffortsRes.status, 200);
+    const orchEffortsData = await orchEffortsRes.json();
+    assert.equal(orchEffortsData.kind, 'efforts');
+    assert.ok(orchEffortsData.items.some((e) => e.label === 'Low'));
+    assert.ok(orchEffortsData.items.some((e) => e.label === 'Medium'));
+    assert.ok(orchEffortsData.items.some((e) => e.label === 'High'));
+
+    const orchSwitchRes = await fetch(`${baseUrl}/api/model`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ path: ['Orchestrator', 'Gemini 4 Neon'], effort: 'Medium' }),
+    });
+    assert.equal(orchSwitchRes.status, 200);
+    const orchSwitchData = await orchSwitchRes.json();
+    assert.equal(orchSwitchData.currentModel, 'Orchestrator Gemini 4 Neon Medium');
+
+    const effortsRes = await fetch(
+      `${baseUrl}/api/models/efforts?index=${flashRow.index}&label=${encodeURIComponent(flashRow.label)}`,
+      { headers: { Cookie: cookieHeader } }
+    );
+    assert.equal(effortsRes.status, 200);
+    const effortsData = await effortsRes.json();
+    assert.ok(effortsData.efforts.some((e) => e.label === 'Low'));
+    assert.ok(effortsData.efforts.some((e) => e.label === 'Medium'));
+    assert.ok(effortsData.efforts.some((e) => e.label === 'High'));
+
+    const switchRes = await fetch(`${baseUrl}/api/model`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ index: flashRow.index, label: 'Gemini 4 Flash', effort: 'High' }),
+    });
+    assert.equal(switchRes.status, 200);
+    const switchData = await switchRes.json();
+    assert.equal(switchData.currentModel, 'Gemini 4 Flash High');
+
+    // 6. Send message from mobile API -> reflected in mock IDE and pushed over WS
+    const sendRes = await fetch(`${baseUrl}/api/message`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ text: 'スマホからビルドを実行して' }),
+    });
+    assert.equal(sendRes.status, 200);
+    assert.deepEqual(mockCdp.getReceivedMessages(), ['スマホからビルドを実行して']);
+
+    const afterSend = await waitFor(async () => {
+      const r = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookieHeader } });
+      const data = await r.json();
+      return data.state.messages.length >= 4 ? data : null;
+    });
+    assert.ok(
+      afterSend.state.messages.some((m) => m.text.includes('スマホからビルドを実行して'))
+    );
+    assert.ok(wsEvents.some((ev) => ev.type === 'state' && ev.data.messages.length >= 4));
+
+    // 7. Click Approve action -> reflected in mock IDE
+    const approveAction = afterSend.state.actions.find((a) => a.label === 'Approve');
+    assert.ok(approveAction);
+
+    const actionRes = await fetch(`${baseUrl}/api/action`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: cookieHeader,
+      },
+      body: JSON.stringify({ actionId: approveAction.id, label: approveAction.label }),
+    });
+    assert.equal(actionRes.status, 200);
+    assert.deepEqual(mockCdp.getClickedActions(), ['Approve']);
+
+    const afterApprove = await waitFor(async () => {
+      const r = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookieHeader } });
+      const data = await r.json();
+      return data.state.messages.some((m) => m.text.includes('承認されました')) ? data : null;
+    });
+    assert.equal(afterApprove.state.actions.length, 0);
+    assert.equal(afterApprove.state.isGenerating, false);
+    assert.equal(afterApprove.state.currentWorkspace, 'C:\\xampp\\htdocs\\antigravityanroid');
+
+    // 8. Workspaces & conversations endpoints
+    const wsListRes = await fetch(`${baseUrl}/api/workspaces`, { headers: { Cookie: cookieHeader } });
+    assert.equal(wsListRes.status, 200);
+    const wsListData = await wsListRes.json();
+    assert.ok(wsListData.folders.some((f) => f.name === 'proj-a'));
+
+    const wsCreateRes = await fetch(`${baseUrl}/api/workspaces/create`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieHeader },
+      body: JSON.stringify({ name: 'proj-b', openAfterCreate: true }),
+    });
+    assert.equal(wsCreateRes.status, 200);
+    assert.equal(fs.existsSync(path.join(tmpWsRoot, 'proj-b')), true);
+    assert.equal(openedCalls.at(-1)?.name, 'proj-b');
+
+    const convListRes = await fetch(`${baseUrl}/api/conversations`, { headers: { Cookie: cookieHeader } });
+    assert.equal(convListRes.status, 200);
+    const convListData = await convListRes.json();
+    assert.equal(convListData.conversations.length, 2);
+    assert.equal(convListData.conversations[0].id, 'mock-conv');
+    assert.equal(convListData.conversations[0].active, true);
+
+    const newConvRes = await fetch(`${baseUrl}/api/conversations/new`, {
+      method: 'POST',
+      headers: { Cookie: cookieHeader },
+    });
+    assert.equal(newConvRes.status, 200);
+    assert.equal(mockCdp.getNewConversationCount(), 1);
+
+    ws.close();
+  } finally {
+    await appServer.stop();
+    await mockCdp.stop();
+    fs.rmSync(tmpWsRoot, { recursive: true, force: true });
+  }
+});
+
+test('bridge server automatically switches from workbench page to late-appearing chat iframe', async () => {
+  const mockCdp = createMockCdpServer({ port: 0, delayChatIframe: true });
+  const cdpPort = await mockCdp.start();
+
+  const appServer = createAppServer({
+    host: '127.0.0.1',
+    port: 0,
+    cdpHost: '127.0.0.1',
+    cdpPort,
+    password: 'TestBridgePassword!2026',
+    pollIntervalMs: 100,
+    sessionTtlMs: 60000,
+    targetUrlHints: ['extensionView=true', 'hostVariant=antigravity', 'workbench'],
+  });
+
+  const addr = await appServer.start();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'TestBridgePassword!2026' }),
+    });
+    const cookieHeader = loginRes.headers.get('set-cookie').split(';')[0];
+
+    // Wait until connected to the initial workbench page (no chat container yet)
+    const initial = await waitFor(async () => {
+      const r = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookieHeader } });
+      const data = await r.json();
+      return data.status?.state === 'connected' ? data : null;
+    });
+    assert.equal(initial.state.hasContainer, false);
+    assert.ok(initial.status.targetUrl.includes('workbench.html'));
+
+    // Simulate the chat iframe appearing shortly after IDE startup
+    mockCdp.enableChatIframe();
+
+    const switched = await waitFor(async () => {
+      const r = await fetch(`${baseUrl}/api/state`, { headers: { Cookie: cookieHeader } });
+      const data = await r.json();
+      return data.state?.hasContainer && data.state?.messages?.length >= 2 ? data : null;
+    }, 5000);
+
+    assert.ok(switched.status.targetUrl.includes('extensionView=true'));
+    assert.equal(switched.state.currentModel, 'Orchestrator Gemini 4 Neon High');
+  } finally {
+    await appServer.stop();
+    await mockCdp.stop();
+  }
+});

@@ -1,0 +1,11 @@
+{
+  "host": "0.0.0.0",
+  "port": 3563,
+  "cdpHost": "127.0.0.1",
+  "cdpPort": 9000,
+  "password": "CHANGE_ME_STRONG_PASSWORD",
+  "pollIntervalMs": 500,
+  "sessionTtlMs": 86400000,
+  "workspaceRoot": "C:\\xampp\\htdocs",
+  "targetUrlHints": ["extensionView=true", "hostVariant=antigravity", "workbench", "antigravity", "index.html"]
+}

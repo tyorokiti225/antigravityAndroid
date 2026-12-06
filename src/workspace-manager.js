@@ -1,0 +1,158 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const INVALID_WIN_CHARS_RE = /[<>:"/\\|?*\u0000-\u001f]/;
+const RESERVED_WIN_NAMES_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
+
+/**
+ * Validate a single child folder name under workspaceRoot.
+ * @param {unknown} rawName
+ * @returns {string}
+ */
+export function validateFolderName(rawName) {
+  if (typeof rawName !== 'string') {
+    throw new Error('Folder name must be a string.');
+  }
+  const name = rawName.trim();
+  if (!name) {
+    throw new Error('Folder name cannot be empty.');
+  }
+  if (name.length > 120) {
+    throw new Error('Folder name must be 120 characters or fewer.');
+  }
+  if (name === '.' || name === '..' || name.includes('..')) {
+    throw new Error('Invalid folder name.');
+  }
+  if (INVALID_WIN_CHARS_RE.test(name)) {
+    throw new Error('Folder name contains invalid characters (< > : " / \\ | ? *).');
+  }
+  if (name.endsWith('.') || name.endsWith(' ')) {
+    throw new Error('Folder name cannot end with a dot or space.');
+  }
+  if (RESERVED_WIN_NAMES_RE.test(name)) {
+    throw new Error('Folder name is a reserved Windows device name.');
+  }
+  return name;
+}
+
+/**
+ * Resolve a child folder path safely, guaranteeing it stays directly inside rootDir.
+ * @param {string} rootDir
+ * @param {string} rawName
+ * @returns {{ name: string, targetPath: string }}
+ */
+export function resolveSafeChildPath(rootDir, rawName) {
+  const resolvedRoot = path.resolve(rootDir);
+  const name = validateFolderName(rawName);
+  const targetPath = path.resolve(resolvedRoot, name);
+
+  if (path.dirname(targetPath).toLowerCase() !== resolvedRoot.toLowerCase()) {
+    throw new Error('Path traversal is not allowed.');
+  }
+  return { name, targetPath };
+}
+
+/**
+ * List subdirectories inside workspaceRoot sorted by most recently modified first.
+ * @param {string} rootDir
+ */
+export function listWorkspaces(rootDir) {
+  const resolvedRoot = path.resolve(rootDir);
+  if (!fs.existsSync(resolvedRoot)) {
+    throw new Error(`Workspace root not found: ${resolvedRoot}`);
+  }
+
+  const entries = fs.readdirSync(resolvedRoot, { withFileTypes: true });
+  const folders = [];
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const fullPath = path.join(resolvedRoot, entry.name);
+    let updatedAt = null;
+    let mtimeMs = 0;
+    try {
+      const st = fs.statSync(fullPath);
+      mtimeMs = st.mtimeMs;
+      updatedAt = st.mtime.toISOString();
+    } catch {}
+    folders.push({
+      name: entry.name,
+      path: fullPath,
+      updatedAt,
+      _mtimeMs: mtimeMs,
+    });
+  }
+
+  folders.sort((a, b) => b._mtimeMs - a._mtimeMs || a.name.localeCompare(b.name));
+  return folders.map(({ _mtimeMs, ...rest }) => rest);
+}
+
+/**
+ * Create a new folder directly inside workspaceRoot.
+ * @param {string} rootDir
+ * @param {string} rawName
+ */
+export function createWorkspace(rootDir, rawName) {
+  const resolvedRoot = path.resolve(rootDir);
+  if (!fs.existsSync(resolvedRoot)) {
+    throw new Error(`Workspace root not found: ${resolvedRoot}`);
+  }
+  const { name, targetPath } = resolveSafeChildPath(resolvedRoot, rawName);
+  if (fs.existsSync(targetPath)) {
+    throw new Error(`Folder "${name}" already exists.`);
+  }
+  fs.mkdirSync(targetPath, { recursive: false });
+  return { name, path: targetPath };
+}
+
+/**
+ * Locate the installed Antigravity IDE executable on Windows.
+ * @returns {string | null}
+ */
+export function findIdeExecutable() {
+  const localAppData = process.env.LOCALAPPDATA || '';
+  const candidates = [
+    path.join(localAppData, 'Programs', 'Antigravity IDE', 'Antigravity IDE.exe'),
+    path.join(localAppData, 'Programs', 'Antigravity', 'Antigravity.exe'),
+  ];
+  for (const p of candidates) {
+    if (p && fs.existsSync(p)) {
+      return p;
+    }
+  }
+  return null;
+}
+
+/**
+ * Open a folder inside the running Antigravity IDE window.
+ * @param {string} rootDir
+ * @param {string} rawName
+ * @param {{ execLauncher?: (exePath: string, args: string[]) => void, ideExecutable?: string }} [options]
+ */
+export function openWorkspaceInIde(rootDir, rawName, options = {}) {
+  const { name, targetPath } = resolveSafeChildPath(rootDir, rawName);
+  if (!fs.existsSync(targetPath) || !fs.statSync(targetPath).isDirectory()) {
+    throw new Error(`Folder "${name}" does not exist.`);
+  }
+
+  const exePath = options.ideExecutable || findIdeExecutable();
+  if (!exePath) {
+    throw new Error('Antigravity IDE executable not found.');
+  }
+
+  const args = ['--reuse-window', targetPath];
+
+  if (typeof options.execLauncher === 'function') {
+    options.execLauncher(exePath, args);
+  } else {
+    const child = spawn(exePath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.unref();
+  }
+
+  return { ok: true, name, path: targetPath };
+}

@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Antigravity Mobile Chat</title>
+    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main id="login-view" class="view login-view" hidden>
+      <div class="login-card">
+        <div class="login-brand">
+          <img src="/icon.svg" alt="" class="brand-icon" width="40" height="40" />
+          <div>
+            <h1>Antigravity Mobile</h1>
+            <p class="subtitle">IDE チャットリモート操作</p>
+          </div>
+        </div>
+        <form id="login-form" class="login-form">
+          <label for="password-input" class="field-label">パスワード</label>
+          <div class="password-row">
+            <input
+              id="password-input"
+              type="password"
+              autocomplete="current-password"
+              placeholder="config.json のパスワードを入力"
+              required
+            />
+            <button type="button" id="toggle-password-btn" class="ghost-btn" aria-label="パスワード表示切替">
+              表示
+            </button>
+          </div>
+          <p id="login-error" class="error-text" role="alert" hidden></p>
+          <button type="submit" id="login-submit-btn" class="primary-btn">ログイン</button>
+        </form>
+      </div>
+    </main>
+
+    <div id="chat-view" class="view chat-view" hidden>
+      <header class="app-header">
+        <div class="status-cluster">
+          <span id="status-dot" class="status-dot disconnected" aria-hidden="true"></span>
+          <div class="status-meta">
+            <span id="status-text" class="status-text">未接続</span>
+            <span id="target-title" class="target-title">Antigravity IDE</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button type="button" id="workspace-btn" class="icon-btn" title="開発フォルダ切替・作成">
+            フォルダ
+          </button>
+          <button type="button" id="history-btn" class="icon-btn" title="チャット履歴一覧">
+            履歴
+          </button>
+          <button type="button" id="reconnect-btn" class="icon-btn" title="IDEへ再接続">
+            再接続
+          </button>
+          <button type="button" id="logout-btn" class="icon-btn subtle" title="ログアウト">
+            終了
+          </button>
+        </div>
+      </header>
+
+      <section id="chat-scroll" class="chat-scroll" aria-live="polite">
+        <div id="empty-guide" class="empty-guide" hidden>
+          <h2 id="empty-guide-title">IDE との接続を待機中</h2>
+          <p id="empty-guide-desc">
+            PC 上で Antigravity IDE を <code>--remote-debugging-port=9000</code> 付きで起動し、チャット画面を開いてください。
+          </p>
+        </div>
+        <div id="messages-container" class="messages-container"></div>
+        <div id="generating-pill" class="generating-pill" hidden>
+          <span class="pulse-dot" aria-hidden="true"></span>
+          <span>IDE が応答を生成中...</span>
+        </div>
+      </section>
+
+      <button type="button" id="scroll-bottom-btn" class="scroll-bottom-btn" hidden>
+        ↓ 最新へ
+      </button>
+
+      <section id="action-bar" class="action-bar" hidden aria-label="IDE アクション操作">
+        <div id="action-buttons" class="action-buttons"></div>
+      </section>
+
+      <footer class="composer-footer">
+        <div class="model-bar">
+          <button type="button" id="model-picker-btn" class="model-picker-btn" disabled>
+            <span class="model-badge">AIモデル</span>
+            <span id="current-model-label" class="current-model-label">未取得</span>
+            <span class="model-caret" aria-hidden="true">▾</span>
+          </button>
+          <button type="button" id="view-mode-btn" class="icon-btn compact" title="表示モード切替">
+            原文
+          </button>
+        </div>
+        <form id="composer-form" class="composer-form">
+          <textarea
+            id="message-input"
+            rows="1"
+            placeholder="IDE へ指示を送信..."
+            aria-label="メッセージ入力"
+          ></textarea>
+          <button type="submit" id="send-btn" class="send-btn" disabled>送信</button>
+        </form>
+      </footer>
+    </div>
+
+    <div id="model-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="model-modal-title">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 id="model-modal-title">AI モデル / モード選択</h2>
+          <button type="button" id="model-modal-close" class="icon-btn" aria-label="閉じる">閉じる</button>
+        </div>
+        <div id="model-loading" class="model-loading" hidden>IDE からモデル一覧を取得中...</div>
+        <div id="model-list" class="model-list"></div>
+      </div>
+    </div>
+
+    <div id="workspace-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="workspace-modal-title">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <div>
+            <h2 id="workspace-modal-title">開発フォルダ選択 / 新規作成</h2>
+            <div id="workspace-root-label" class="modal-subpath"></div>
+          </div>
+          <button type="button" id="workspace-modal-close" class="icon-btn" aria-label="閉じる">閉じる</button>
+        </div>
+        <form id="workspace-create-form" class="workspace-create-form">
+          <input
+            id="workspace-new-name"
+            type="text"
+            placeholder="新規フォルダ名 (htdocs 内)"
+            aria-label="新規フォルダ名"
+            required
+          />
+          <button type="submit" id="workspace-create-btn" class="icon-btn primary-chip">作成して開く</button>
+        </form>
+        <input
+          id="workspace-search-input"
+          type="search"
+          class="workspace-search-input"
+          placeholder="フォルダを検索..."
+          aria-label="フォルダ検索"
+        />
+        <div id="workspace-loading" class="model-loading" hidden>フォルダ一覧を読み込み中...</div>
+        <div id="workspace-list" class="model-list"></div>
+      </div>
+    </div>
+
+    <div id="conversation-modal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="conversation-modal-title">
+      <div class="modal-sheet">
+        <div class="modal-header">
+          <h2 id="conversation-modal-title">チャット履歴の切り替え</h2>
+          <button type="button" id="conversation-modal-close" class="icon-btn" aria-label="閉じる">閉じる</button>
+        </div>
+        <div class="conversation-actions">
+          <button type="button" id="new-conversation-btn" class="primary-btn compact-primary">
+            ＋ 新しいチャットを開始
+          </button>
+        </div>
+        <div id="conversation-loading" class="model-loading" hidden>履歴一覧を取得中...</div>
+        <div id="conversation-list" class="model-list"></div>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

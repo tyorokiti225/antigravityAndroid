@@ -1,0 +1,393 @@
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { WebSocket, WebSocketServer } from 'ws';
+import { createAuthManager } from './auth.js';
+import { BridgeService } from './bridge-service.js';
+import { loadConfig } from './config.js';
+import { createWorkspace, listWorkspaces, openWorkspaceInIde } from './workspace-manager.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, '../public');
+
+/**
+ * Create the Express + WebSocket bridge server.
+ * @param {object} config
+ * @param {{ bridgeService?: BridgeService, authManager?: ReturnType<typeof createAuthManager> }} [deps]
+ */
+export function createAppServer(config, deps = {}) {
+  const app = express();
+  const auth =
+    deps.authManager ||
+    createAuthManager({
+      password: config.password,
+      sessionTtlMs: config.sessionTtlMs,
+    });
+  const bridge = deps.bridgeService || new BridgeService(config);
+  const workspaceRoot = config.workspaceRoot || 'C:\\xampp\\htdocs';
+  const wsMgr = {
+    listWorkspaces: deps.workspaceManager?.listWorkspaces || listWorkspaces,
+    createWorkspace: deps.workspaceManager?.createWorkspace || createWorkspace,
+    openWorkspaceInIde: deps.workspaceManager?.openWorkspaceInIde || openWorkspaceInIde,
+  };
+
+  function sendError(res, err, fallbackMsg) {
+    const msg = err?.message || fallbackMsg;
+    const code = msg.includes('not connected') ? 503 : 400;
+    res.status(code).json({ error: msg });
+  }
+
+  app.disable('x-powered-by');
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    next();
+  });
+
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/auth/status', (req, res) => {
+    res.json({ authenticated: auth.authenticateRequest(req) });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const password = req.body?.password;
+    if (typeof password !== 'string' || password.length === 0) {
+      res.status(400).json({ error: 'Password is required.' });
+      return;
+    }
+
+    const result = auth.attemptLogin(auth.getClientKey(req), password);
+    if (!result.ok) {
+      if (result.locked) {
+        res.status(429).json({
+          error: `Too many failed attempts. Retry after ${result.retryAfterSec} seconds.`,
+          retryAfterSec: result.retryAfterSec,
+        });
+        return;
+      }
+      res.status(401).json({
+        error: 'Invalid password.',
+        remainingAttempts: result.remainingAttempts,
+      });
+      return;
+    }
+
+    res.setHeader('Set-Cookie', auth.formatSessionCookie(result.token));
+    res.json({ ok: true });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = auth.extractTokenFromRequest(req);
+    auth.revokeSession(token);
+    res.setHeader('Set-Cookie', auth.formatClearCookie());
+    res.json({ ok: true });
+  });
+
+  app.get('/api/status', auth.requireAuth, (req, res) => {
+    res.json(bridge.getStatus());
+  });
+
+  app.get('/api/state', auth.requireAuth, (req, res) => {
+    res.json({
+      status: bridge.getStatus(),
+      state: bridge.getState(),
+    });
+  });
+
+  app.post('/api/message', auth.requireAuth, async (req, res) => {
+    try {
+      const text = req.body?.text;
+      const result = await bridge.sendMessage(text);
+      res.json(result);
+    } catch (err) {
+      const msg = err?.message || 'Failed to send message.';
+      const code = msg.includes('not connected') ? 503 : 400;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  app.post('/api/action', auth.requireAuth, async (req, res) => {
+    try {
+      const { actionId, label } = req.body || {};
+      const result = await bridge.clickAction(actionId, label);
+      res.json(result);
+    } catch (err) {
+      const msg = err?.message || 'Failed to execute action.';
+      const code = msg.includes('not connected') ? 503 : 400;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  app.post('/api/reconnect', auth.requireAuth, async (req, res) => {
+    try {
+      const status = await bridge.reconnect();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(503).json({
+        ok: false,
+        error: err?.message || 'Reconnect failed.',
+        status: bridge.getStatus(),
+      });
+    }
+  });
+
+  app.post('/api/refresh', auth.requireAuth, async (req, res) => {
+    try {
+      const state = await bridge.refresh();
+      res.json({ ok: true, state });
+    } catch (err) {
+      res.status(503).json({ error: err?.message || 'Refresh failed.' });
+    }
+  });
+
+  app.get('/api/models', auth.requireAuth, async (req, res) => {
+    try {
+      const result = await bridge.listModels();
+      res.json(result);
+    } catch (err) {
+      const msg = err?.message || 'Failed to list models.';
+      const code = msg.includes('not connected') ? 503 : 400;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  app.get('/api/models/submenu', auth.requireAuth, async (req, res) => {
+    try {
+      const rawPath = req.query?.path;
+      const pathArr = Array.isArray(rawPath)
+        ? rawPath.map(String)
+        : typeof rawPath === 'string'
+          ? rawPath.split(',').map((s) => s.trim()).filter(Boolean)
+          : [];
+      const result = await bridge.listSubmenu(pathArr);
+      res.json(result);
+    } catch (err) {
+      const msg = err?.message || 'Failed to list submenu options.';
+      const code = msg.includes('not connected') ? 503 : 400;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  app.get('/api/models/efforts', auth.requireAuth, async (req, res) => {
+    try {
+      const index = req.query?.index ? Number(req.query.index) : undefined;
+      const label = req.query?.label ? String(req.query.label) : '';
+      const result = await bridge.listModelEfforts({ index, label });
+      res.json(result);
+    } catch (err) {
+      const msg = err?.message || 'Failed to list effort options.';
+      const code = msg.includes('not connected') ? 503 : 400;
+      res.status(code).json({ error: msg });
+    }
+  });
+
+  app.post('/api/model', auth.requireAuth, async (req, res) => {
+    try {
+      const { index, label, effort, path } = req.body || {};
+      const result = await bridge.selectModel({ index, label, effort, path });
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to select model.');
+    }
+  });
+
+  app.get('/api/workspaces', auth.requireAuth, (req, res) => {
+    try {
+      const folders = wsMgr.listWorkspaces(workspaceRoot);
+      res.json({
+        root: workspaceRoot,
+        currentWorkspace: bridge.getState().currentWorkspace || null,
+        folders,
+      });
+    } catch (err) {
+      sendError(res, err, 'Failed to list workspaces.');
+    }
+  });
+
+  app.post('/api/workspaces/open', auth.requireAuth, (req, res) => {
+    try {
+      const name = req.body?.name;
+      const result = wsMgr.openWorkspaceInIde(workspaceRoot, name);
+      bridge.scheduleTargetRescan();
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to open workspace.');
+    }
+  });
+
+  app.post('/api/workspaces/create', auth.requireAuth, (req, res) => {
+    try {
+      const name = req.body?.name;
+      const openAfterCreate = req.body?.openAfterCreate !== false;
+      const created = wsMgr.createWorkspace(workspaceRoot, name);
+      if (openAfterCreate) {
+        wsMgr.openWorkspaceInIde(workspaceRoot, created.name);
+        bridge.scheduleTargetRescan();
+      }
+      res.json({ ok: true, ...created, opened: openAfterCreate });
+    } catch (err) {
+      sendError(res, err, 'Failed to create workspace.');
+    }
+  });
+
+  app.get('/api/conversations', auth.requireAuth, async (req, res) => {
+    try {
+      const result = await bridge.listConversations();
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to list conversations.');
+    }
+  });
+
+  app.post('/api/conversations/select', auth.requireAuth, async (req, res) => {
+    try {
+      const { id, href } = req.body || {};
+      const result = await bridge.selectConversation({ id, href });
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to select conversation.');
+    }
+  });
+
+  app.post('/api/conversations/new', auth.requireAuth, async (req, res) => {
+    try {
+      const result = await bridge.newConversation();
+      res.json(result);
+    } catch (err) {
+      sendError(res, err, 'Failed to start new conversation.');
+    }
+  });
+
+  app.use(
+    express.static(PUBLIC_DIR, {
+      index: 'index.html',
+      etag: true,
+    })
+  );
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  function broadcast(payload) {
+    const serialized = JSON.stringify(payload);
+    for (const client of wss.clients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(serialized);
+      }
+    }
+  }
+
+  const onStatus = (status) => broadcast({ type: 'status', data: status });
+  const onState = (state) => broadcast({ type: 'state', data: state });
+  bridge.on('status', onStatus);
+  bridge.on('state', onState);
+
+  const heartbeatInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      if (client.isAlive === false) {
+        client.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      client.ping();
+    }
+  }, 30000);
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '/';
+    try {
+      pathname = new URL(req.url || '/', 'http://localhost').pathname;
+    } catch {
+      socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (pathname !== '/ws') {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    if (!auth.authenticateRequest(req)) {
+      socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    ws.isAlive = true;
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+    ws.send(JSON.stringify({ type: 'status', data: bridge.getStatus() }));
+    ws.send(JSON.stringify({ type: 'state', data: bridge.getState() }));
+  });
+
+  async function start() {
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(config.port, config.host, () => {
+        server.removeListener('error', reject);
+        resolve();
+      });
+    });
+    await bridge.start();
+    return server.address();
+  }
+
+  async function stop() {
+    clearInterval(heartbeatInterval);
+    bridge.off('status', onStatus);
+    bridge.off('state', onState);
+    bridge.stop();
+    for (const client of wss.clients) {
+      try {
+        client.terminate();
+      } catch {}
+    }
+    await new Promise((resolve) => wss.close(resolve));
+    if (server.listening) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+
+  return { app, server, wss, bridge, auth, start, stop };
+}
+
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
+
+if (isMain) {
+  let appServer;
+  try {
+    const config = loadConfig();
+    appServer = createAppServer(config);
+    const addr = await appServer.start();
+    const listenPort = typeof addr === 'object' && addr ? addr.port : config.port;
+    console.log(`[Bridge] Listening on http://${config.host}:${listenPort}`);
+    console.log(`[Bridge] Watching Antigravity CDP at http://${config.cdpHost}:${config.cdpPort}`);
+  } catch (err) {
+    console.error(`[Bridge] Startup error: ${err.message}`);
+    process.exit(1);
+  }
+
+  const shutdown = async () => {
+    console.log('\n[Bridge] Shutting down...');
+    if (appServer) {
+      await appServer.stop();
+    }
+    process.exit(0);
+  };
+
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+}
