@@ -1,76 +1,211 @@
-# Antigravity IDE スマホ専用チャット操作ツール
+# Antigravity Mobile Chat Bridge
 
-Windows PC 上で動作している Antigravity IDE のチャットパネルだけを、Android スマートフォンのブラウザから Tailscale 経由で安全に閲覧・操作できるローカルブリッジアプリです。
+Windows PC 上で動作している **Antigravity IDE のチャットパネル** を、スマートフォン（Android / iPhone）や別 PC のブラウザから **Tailscale 経由** で安全に閲覧・操作できるローカルブリッジアプリです。
 
-## 特徴
+## 主な機能
 
-- **CDP ブリッジ接続**: `http://127.0.0.1:9000/json` から Antigravity IDE を自動検出し、MutationObserver + ポーリングで低遅延同期します。
-- **スマホ最適化 UI / PWA**: 縦長画面に最適化したダークテーマ UI、コードブロックの折り返し＆コピーボタン、スマート自動スクロール、「Approve / Reject / Stop」用の大型タップボタンを搭載しています。
-- **セキュリティ対策**: `config.json`（または環境変数 `BRIDGE_PASSWORD`）によるパスワード認証＋HttpOnly セッション Cookie＋レートリミット＋HTML サニタイズを備えています。
-- **保守性**: DOM セレクタ・抽出・送信ロジックを [`src/selectors.js`](src/selectors.js) に分離し、`npm run inspect-dom` で実 IDE の DOM 調査ができます。
+- **チャット同期・操作**: Antigravity IDE のチャット履歴をリアルタイム同期し、スマホからプロンプト送信や `Approve / Reject / Stop` のタップ操作ができます。
+- **思考中の順番待ち（キュー）**: Gemini が生成中に次のプロンプトを送っても消えず、IDE と同様に順番待ちキューへ追加されます。キューからは **→（強制実行）** や **ゴミ箱アイコン（削除）** が操作でき、応答完了後に先頭から自動で送信されます。
+- **AI モデル／思考レベル切替・履歴・開発フォルダ切替**: ブラウザからモデル・Effort 変更、チャット履歴の切り替え、開発フォルダの作成・切り替えが可能です。
+- **Gemini 使用制限（5時間枠・週次枠 %）表示**: ヘッダー下に Gemini の利用制限バーを表示し、「更新」ボタンで最新化できます。
+- **PowerShell 実行（PS ボタン）**: 2段階の確認モーダル＋リアルタイム進行状況ログ付きで、`git pull origin main` やブリッジ再起動など任意の PowerShell コマンドを実行できます。
+- **レスポンシブ & PWA 対応**: スマホ縦・横・タブレット・PC 画面に自動最適化され、スマホのホーム画面に追加してアプリのように使えます。
 
-## セットアップ
+---
 
-1. 依存パッケージのインストール（初回のみ）:
-   ```powershell
-   npm install
-   ```
-2. 設定ファイルの準備:
-   [`config.example.json`](config.example.json) を参考に `config.json` の `"password"` を任意の強固なパスワードに設定してください（環境変数 `BRIDGE_PASSWORD` でも上書きできます）。
+## 事前に必要なもの
 
-## 使い方
+1. **Windows PC**（Antigravity IDE インストール済み）
+2. **Node.js 18 以上**（[公式サイト](https://nodejs.org/) の LTS 版をインストール）
+3. **Git**（[Git for Windows](https://git-scm.com/download/win)）
+4. **Tailscale アカウント**（PC とスマホの両方にインストール・同じアカウントでログイン）
 
-### 1. Antigravity IDE を CDP 付きで起動する
+---
 
-すでに Antigravity IDE が `--remote-debugging-port=9000` なしで起動している場合は、**一度すべての IDE ウィンドウを完全に終了してから**以下を実行してください。
+## ゼロからのセットアップ手順
+
+### ステップ 1：Tailscale のダウンロードと設定（PC ＆ スマホ）
+
+外出先から自宅・職場の PC に安全に接続するため、閉域 VPN の **Tailscale** を使います（ポート開放や ngrok は不要です）。
+
+1. **Windows PC にインストール**
+   - [https://tailscale.com/download/windows](https://tailscale.com/download/windows) からインストーラーをダウンロードして実行します。
+   - タスクバーの Tailscale アイコンからログインします（Google / GitHub / Microsoft アカウント等で無料登録可能）。
+2. **スマートフォンにインストール**
+   - Android は Google Play、iPhone は App Store で **「Tailscale」** をインストールします。
+   - **PC と同じアカウント** でログインし、VPN 接続を ON にします。
+3. **PC の Tailscale IP を確認**
+   - PC の PowerShell で以下を実行し、`100.x.x.x` 形式の IP アドレスを控えます。
+     ```powershell
+     tailscale ip -4
+     ```
+
+---
+
+### ステップ 2：リポジトリの取得と初期設定
+
+PowerShell を開き、任意の作業フォルダで以下を実行します。
 
 ```powershell
-.\start-ide-cdp.ps1 -WorkspacePath "C:\xampp\htdocs\antigravityanroid"
+git clone https://github.com/tyorokiti225/antigravityAndroid.git
+cd antigravityAndroid
+npm install
 ```
 
-またはバッチファイルから実行:
-```bat
-start-ide-cdp.bat
-```
-
-※強制再起動したい場合は `.\start-ide-cdp.ps1 -ForceRestart` が使えます（作業中の未保存ファイルにご注意ください）。
-
-確認 URL: `http://127.0.0.1:9000/json`
-
-### 2. ブリッジサーバーを起動する
+次に、設定ファイル `config.json` を作成します。
 
 ```powershell
-.\start-server.ps1
+Copy-Item config.example.json config.json
+notepad config.json
 ```
-または `start-server.bat` を実行します。起動時にローカル URL と Tailscale URL が表示されます。
 
-### 3. Android スマホから Tailscale 経由で接続する
+開いた `config.json` のうち、少なくとも **`password`** と **`workspaceRoot`** を自分の環境に合わせて書き換えて保存してください。
 
-1. PC と Android スマホの両方で Tailscale に接続していることを確認します。
-2. Android のブラウザ（Chrome 等）で `http://<PCのTailscale IP>:3563` を開きます。
-3. `config.json` に設定したパスワードでログインします。
-4. ブラウザメニューの「ホーム画面に追加」から PWA としてインストールするとアプリのように使えます。
+```json
+{
+  "host": "0.0.0.0",
+  "port": 3563,
+  "cdpHost": "127.0.0.1",
+  "cdpPort": 9000,
+  "password": "ここに強固なパスワードを設定",
+  "pollIntervalMs": 500,
+  "sessionTtlMs": 86400000,
+  "workspaceRoot": "C:\\Users\\あなたのユーザー名\\Projects",
+  "targetUrlHints": ["extensionView=true", "hostVariant=antigravity", "workbench", "antigravity", "index.html"]
+}
+```
 
-#### スマホから接続できない場合（Windows ファイアウォール）
+> **ポイント**
+> - `config.json` は `.gitignore` に登録されているため、GitHub へ誤ってアップロードされることはありません。
+> - `workspaceRoot` には、普段プロジェクトフォルダを置いている親ディレクトリを指定してください（例：`C:\\xampp\\htdocs` や `C:\\Users\\taro\\Documents\\dev`）。JSON 内なので `\` は `\\` と 2 つ重ねます。
+> - 環境変数 `BRIDGE_PASSWORD` を設定している場合は、そちらが優先されます。
 
-Windows Defender ファイアウォールがポート `3563` をブロックしている場合は、管理者権限の PowerShell で以下を実行して Tailscale / プライベート接続を許可してください。
+---
+
+### ステップ 3：Antigravity IDE のショートカット設定（CDP 有効化）
+
+ブリッジが Antigravity IDE のチャット画面を読み取るため、IDE を **`--remote-debugging-port=9000`** 付きで起動する必要があります。
+
+以下の **方法 A（自動・おすすめ）** または **方法 B（手動）** のどちらかを設定してください。
+
+#### 方法 A：付属スクリプトでショートカットを一括設定する（おすすめ）
+
+PowerShell で以下を実行すると、デスクトップ・スタートメニュー・タスクバーピン留めの `Antigravity IDE.exe` ショートカットすべてに `--remote-debugging-port=9000` を自動で付与します（元の `.lnk` は `.bak` としてバックアップされます）。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-cdp-shortcuts.ps1
+```
+
+※元に戻したい場合：
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-cdp-shortcuts.ps1 -Uninstall
+```
+
+#### 方法 B：ショートカットの「リンク先」を手動で編集する
+
+1. デスクトップ（またはスタートメニュー）の **Antigravity IDE** ショートカットを右クリック → **「プロパティ」** を開きます。
+2. **「ショートカット」タブ →「リンク先(T)」** の末尾に、半角スペースを 1 つ空けて `--remote-debugging-port=9000` を追記します。
+   - 変更前の例：
+     ```text
+     "C:\Users\あなたのユーザー名\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe"
+     ```
+   - 変更後の例：
+     ```text
+     "C:\Users\あなたのユーザー名\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe" --remote-debugging-port=9000
+     ```
+3. **「OK」** を押して保存します。
+
+#### IDE を再起動して CDP が有効か確認する
+
+1. すでに Antigravity IDE が開いている場合は、**すべてのウィンドウを完全に終了**します。
+2. 設定したショートカットから Antigravity IDE を起動します（または `.\start-ide-cdp.ps1 -WorkspacePath "C:\開きたいフォルダ"` でも起動できます）。
+3. PC のブラウザで `http://127.0.0.1:9000/json` を開き、JSON が表示されれば成功です。
+
+---
+
+### ステップ 4：Windows ファイアウォールの許可設定（初回のみ）
+
+スマホから PC のポート `3563` へ接続できるよう、**管理者として実行した PowerShell** で以下を 1 回だけ実行します。
 
 ```powershell
 New-NetFirewallRule -DisplayName "Antigravity Mobile Bridge (3563)" -Direction Inbound -Protocol TCP -LocalPort 3563 -Action Allow
 ```
 
-## DOM 構造が変わった場合（メンテナンス）
+※`config.json` で `port` を変更した場合は、`3563` をその番号に置き換えてください。
 
-Antigravity IDE のアップデート等でチャット欄やボタンが取得できなくなった場合：
+---
 
-1. IDE を CDP 付きで起動した状態で以下を実行し、実際の DOM 構造を確認します。
-   ```powershell
-   npm run inspect-dom
+### ステップ 5：ブリッジサーバーの起動
+
+用途に合わせて以下のいずれかで起動します。
+
+#### パターン 1：手動で起動する（まず動作確認したい場合）
+
+```powershell
+.\start-server.ps1
+```
+または `start-server.bat` をダブルクリックします。コンソールにローカル URL と Tailscale URL が表示されます。
+
+#### パターン 2：Windows 起動時にバックグラウンドで自動起動させる（普段使いにおすすめ）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install-startup.ps1
+```
+
+これにより、Windows のスタートアップに `AntigravityMobileBridge.lnk` が登録され、黒画面を出さずにバックグラウンドで常駐起動します（クラッシュ時も 3 秒後に自動復帰・ログは `%TEMP%\antigravity-bridge.log` に出力）。
+
+- バックグラウンドを手動で停止したい場合：`.\stop-server.ps1`
+- 自動起動を解除したい場合：`powershell -ExecutionPolicy Bypass -File .\install-startup.ps1 -Uninstall`
+
+---
+
+### ステップ 6：スマホ／ブラウザから接続する
+
+1. PC とスマホの両方で **Tailscale が ON** になっていることを確認します。
+2. スマホのブラウザ（Chrome / Safari 等）で以下を開きます。
+   ```text
+   http://<ステップ1で確認したPCのTailscale IP>:3563
    ```
-2. 出力されたコンテナ ID・入力欄・ボタン属性に合わせて [`src/selectors.js`](src/selectors.js) の `SELECTORS` を更新してください。
-3. 構造化チャット表示が一時的に追従できない場合でも、画面右上の「原文」ボタンでコンテナ HTML のスナップショット表示に切り替えられます。
+   （PC 本体から確認する場合は `http://127.0.0.1:3563`）
+3. `config.json` に設定したパスワードを入力してログインします。
+4. ブラウザのメニューから **「ホーム画面に追加」** を選ぶと、PWA アプリとしてフルスクリーンで快適に利用できます。
 
-## テスト
+---
+
+## 日常の操作ガイド
+
+| ヘッダーボタン | 機能 |
+| --- | --- |
+| **フォルダ** | `workspaceRoot` 内の開発フォルダ一覧を検索・切替、または新規作成して IDE で開きます。 |
+| **PS** | PowerShell コマンドを実行します（初期値は `git pull origin main`）。プリセットの「ブリッジ再起動」を使えば、スマホから最新コード取得〜サーバー再起動まで完結できます。 |
+| **履歴** | IDE 側のチャット履歴一覧を切り替えたり、新しいチャットを開始したりできます。 |
+| **再接続** | Antigravity IDE（CDP ポート 9000）との接続を強制リフレッシュします。 |
+| **終了** | ログアウトしてログイン画面へ戻ります。 |
+
+- **Gemini 制限バー**: 画面上部に Gemini の 5 時間枠・週次枠の残量 % を表示します。「更新」ボタンで手動再取得できます。
+- **順番待ちキュー**: Gemini が思考中にメッセージを送信すると、入力欄の上にある順番待ちリストへ追加されます。**→** で即時強制実行、**ゴミ箱アイコン** で削除できます。
+
+---
+
+## トラブルシューティング
+
+- **「IDE 未接続」のままにならない / 接続できない**
+  1. Antigravity IDE を一度 **完全終了** し、ステップ 3 で設定したショートカット（または `.\start-ide-cdp.ps1 -ForceRestart`）から起動し直してください。
+  2. PC のブラウザで `http://127.0.0.1:9000/json` が開けるか確認してください。
+- **スマホからページが開けない**
+  - PC とスマホの Tailscale が両方 ON か、ステップ 4 のファイアウォール設定（ポート `3563`）が通っているか確認してください。
+- **アップデート後に画面が古いまま / 404 が出る**
+  - `git pull origin main` の後にブリッジサーバーを再起動（`.\stop-server.ps1` → `.\start-server.ps1`、または UI の「PS」→「ブリッジ再起動」）し、ブラウザをスーパーリロードしてください。
+- **IDE アップデートで DOM 構造が変わった場合（開発者向け）**
+  ```powershell
+  npm run inspect-dom
+  node src/inspect-usage.js
+  ```
+  出力された DOM 情報をもとに `src/selectors.js` を調整してください。一時的に構造化チャット表示が崩れた場合は、入力欄右上の **「原文」** ボタンでスナップショット表示へ切り替えられます。
+
+---
+
+## テスト実行
 
 ```powershell
 npm test
