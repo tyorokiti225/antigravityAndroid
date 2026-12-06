@@ -187,6 +187,34 @@ powershell -ExecutionPolicy Bypass -File .\install-startup.ps1
 
 ---
 
+## スマホで開発サイトをプレビューしながら開発する方法（Android / iPhone 対応）
+
+Tailscale を使うと、PC 上で動かしている開発サーバーの画面をスマホで直接プレビューしながら、**Antigravity Bridge UI** と **Web 版 Gemini Task** を併用して外出先から開発できます。
+
+### 1. PC 側で開発サーバーを外部（Tailscale）から見られるように起動する
+
+開発サーバーを `0.0.0.0` で待ち受けて起動します（初回のみ Windows ファイアウォールで該当ポートを許可してください）。
+
+- **Laravel**: `php artisan serve --host=0.0.0.0 --port=8000`
+- **Vite / Vue / React**: `npm run dev -- --host`（必要に応じて `vite.config.js` の `server.hmr.host` に PC の Tailscale IP を指定）
+- **XAMPP (Apache)**: ポート `80`（そのまま `http://<PCのTailscale IP>/<プロジェクト名>` でアクセス可能）
+
+### 2. スマホでの開発サイクル
+
+スマホのブラウザで次のタブを行き来して進めます：
+
+1. **開発サイト確認タブ**: `http://<PCのTailscale IP>:<開発ポート>` で実機表示を確認
+2. **Antigravity Bridge タブ**: `http://<PCのTailscale IP>:3563` で IDE への指示・承認・サーバー操作
+3. **Web 版 Gemini Task** で GitHub へ修正をプッシュした場合：Antigravity Bridge の **「PS」ボタン → `git pull origin main`** を実行し、開発サイト確認タブをリロードすれば即座に反映を確認できます。
+
+### 3. iPhone（iOS）での利用について
+
+- App Store の公式 **Tailscale** アプリで PC と同じアカウントにログインすれば、Android と同様に利用できます。
+- Safari の共有メニューから **「ホーム画面に追加」** を選ぶと、PWA としてフルスクリーン起動できます。
+- 開発中のサイト自体がカメラ・位置情報など **HTTPS 必須のブラウザ API** を使う場合は、PC 側で `tailscale serve` を利用して HTTPS 化してください。
+
+---
+
 ## トラブルシューティング
 
 - **「IDE 未接続」のままにならない / 接続できない**
