@@ -207,11 +207,16 @@ Tailscale を使うと、PC 上で動かしている開発サーバーの画面�
 2. **Antigravity Bridge タブ**: `http://<PCのTailscale IP>:3563` で IDE への指示・承認・サーバー操作
 3. **Web 版 Gemini Task** で GitHub へ修正をプッシュした場合：Antigravity Bridge の **「PS」ボタン → `git pull origin main`** を実行し、開発サイト確認タブをリロードすれば即座に反映を確認できます。
 
-### 3. iPhone（iOS）での利用について
+### 3. Android と iPhone（iOS）の相違点
 
-- App Store の公式 **Tailscale** アプリで PC と同じアカウントにログインすれば、Android と同様に利用できます。
-- Safari の共有メニューから **「ホーム画面に追加」** を選ぶと、PWA としてフルスクリーン起動できます。
-- 開発中のサイト自体がカメラ・位置情報など **HTTPS 必須のブラウザ API** を使う場合は、PC 側で `tailscale serve` を利用して HTTPS 化してください。
+基本操作は共通ですが、以下の点のみ異なります。
+
+| 項目 | Android | iPhone（iOS） |
+| --- | --- | --- |
+| **Tailscale アプリ** | Google Play からインストール | App Store からインストール |
+| **PWA（ホーム画面追加）** | Chrome → 右上メニュー（⋮）→「ホーム画面に追加」／「アプリをインストール」 | **Safari** → 共有アイコン（□↑）→「ホーム画面に追加」（※iOS 版 Chrome ではフルスクリーン PWA になりません） |
+| **初回接続時の権限** | 追加権限なし | 「ローカルネットワーク上のデバイスの検索および接続」が表示されたら **「許可」** を選択 |
+| **HTTP 環境での注意** | カメラ・位置情報など HTTPS 必須 API を使う開発サイトは `tailscale serve` を利用 | 同左。加えて iOS Safari はバックグラウンド遷移時に通信が一時停止しやすいため、復帰時に自動再接続されます |
 
 ---
 
