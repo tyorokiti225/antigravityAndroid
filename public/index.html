@@ -347,7 +347,7 @@
             <button
               type="button"
               class="effort-chip-btn ps-preset-btn"
-              data-cmd=".\restart-server.ps1 -Pull"
+              data-cmd="powershell -ExecutionPolicy Bypass -File .\restart-server.ps1 -Pull"
               data-detached="true"
               data-target="bridge"
             >
@@ -356,7 +356,7 @@
             <button
               type="button"
               class="effort-chip-btn ps-preset-btn"
-              data-cmd=".\restart-server.ps1"
+              data-cmd="powershell -ExecutionPolicy Bypass -File .\restart-server.ps1"
               data-detached="true"
               data-target="bridge"
             >
