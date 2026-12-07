@@ -54,6 +54,36 @@ export function resolveSafeChildPath(rootDir, rawName) {
 }
 
 /**
+ * Validate and normalize a user-specified workspace root directory path.
+ * @param {unknown} rawRoot
+ * @returns {string}
+ */
+export function normalizeWorkspaceRoot(rawRoot) {
+  if (typeof rawRoot !== 'string') {
+    throw new Error('ルートフォルダのパスを入力してください。');
+  }
+  let cleaned = rawRoot.trim();
+  if ((cleaned.startsWith('"') && cleaned.endsWith('"')) || (cleaned.startsWith("'") && cleaned.endsWith("'"))) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!cleaned) {
+    throw new Error('ルートフォルダのパスを入力してください。');
+  }
+  // Handle Windows drive letter without trailing slash (e.g. "C:" -> "C:\")
+  if (/^[a-zA-Z]:$/.test(cleaned)) {
+    cleaned += '\\';
+  }
+  const resolved = path.resolve(cleaned);
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`指定されたルートフォルダが見つかりません: ${resolved}`);
+  }
+  if (!fs.statSync(resolved).isDirectory()) {
+    throw new Error(`指定されたパスはフォルダではありません: ${resolved}`);
+  }
+  return resolved;
+}
+
+/**
  * List subdirectories inside workspaceRoot sorted by most recently modified first.
  * @param {string} rootDir
  */

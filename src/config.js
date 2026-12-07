@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+export const DEFAULT_WORKSPACE_ROOT = 'C:\\';
+
 const DEFAULT_CONFIG = {
   host: '0.0.0.0',
   port: 3563,
@@ -9,7 +11,7 @@ const DEFAULT_CONFIG = {
   password: '',
   pollIntervalMs: 500,
   sessionTtlMs: 86400000,
-  workspaceRoot: 'C:\\xampp\\htdocs',
+  workspaceRoot: DEFAULT_WORKSPACE_ROOT,
   targetUrlHints: ['extensionView=true', 'hostVariant=antigravity', 'workbench', 'antigravity', 'index.html'],
 };
 
@@ -28,6 +30,26 @@ function parsePositiveInt(value, fieldName, { min = 1, max = Number.MAX_SAFE_INT
     throw new Error(`Invalid configuration "${fieldName}": expected integer between ${min} and ${max}, got ${value}`);
   }
   return num;
+}
+
+/**
+ * Persist an updated workspaceRoot value into config.json when the file exists.
+ * @param {string | null | undefined} configPath
+ * @param {string} nextRoot
+ * @returns {boolean} true if written to disk
+ */
+export function persistWorkspaceRoot(configPath, nextRoot) {
+  if (!configPath || typeof configPath !== 'string') return false;
+  if (!fs.existsSync(configPath)) return false;
+
+  const raw = fs.readFileSync(configPath, 'utf8');
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Config root must be a JSON object.');
+  }
+  parsed.workspaceRoot = nextRoot;
+  fs.writeFileSync(configPath, `${JSON.stringify(parsed, null, 2)}\n`, 'utf8');
+  return true;
 }
 
 /**
@@ -94,6 +116,7 @@ export function loadConfig(options = {}) {
     throw new Error('Invalid configuration "targetUrlHints": must be an array of strings.');
   }
   merged.targetUrlHints = merged.targetUrlHints.map((v) => String(v)).filter(Boolean);
+  merged.configPath = configPath;
 
   return merged;
 }

@@ -5,8 +5,8 @@ import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
-import { loadConfig } from './config.js';
-import { createWorkspace, createWorkspaceFile, gitPullWorkspace, launchIdeWithCdp, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
+import { DEFAULT_WORKSPACE_ROOT, loadConfig, persistWorkspaceRoot } from './config.js';
+import { createWorkspace, createWorkspaceFile, gitPullWorkspace, launchIdeWithCdp, listWorkspaceFiles, listWorkspaces, normalizeWorkspaceRoot, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,8 +27,9 @@ export function createAppServer(config, deps = {}) {
       sessionTtlMs: config.sessionTtlMs,
     });
   const bridge = deps.bridgeService || new BridgeService(config);
-  const workspaceRoot = config.workspaceRoot || 'C:\\xampp\\htdocs';
+  let workspaceRoot = config.workspaceRoot || DEFAULT_WORKSPACE_ROOT;
   const wsMgr = {
+    normalizeWorkspaceRoot: deps.workspaceManager?.normalizeWorkspaceRoot || normalizeWorkspaceRoot,
     listWorkspaces: deps.workspaceManager?.listWorkspaces || listWorkspaces,
     createWorkspace: deps.workspaceManager?.createWorkspace || createWorkspace,
     openWorkspaceInIde: deps.workspaceManager?.openWorkspaceInIde || openWorkspaceInIde,
@@ -283,22 +284,142 @@ export function createAppServer(config, deps = {}) {
     }
   });
 
+  async function checkOrResolveUnsavedBeforeSwitch(targetName, unsavedAction) {
+    if (unsavedAction === 'cancel') {
+      if (typeof bridge.resolveWorkbenchUnsavedState === 'function' && bridge.getStatus().state === 'connected') {
+        await bridge.resolveWorkbenchUnsavedState('cancel').catch(() => {});
+      }
+      return { blocked: true, payload: { ok: true, cancelled: true } };
+    }
+
+    if (unsavedAction === 'force') {
+      return { blocked: false };
+    }
+
+    if (bridge.getStatus().state !== 'connected') {
+      return { blocked: false };
+    }
+
+    if (!unsavedAction && typeof bridge.checkWorkbenchUnsavedState === 'function') {
+      const unsaved = await bridge.checkWorkbenchUnsavedState().catch(() => null);
+      if (unsaved && (unsaved.hasDialog || (Array.isArray(unsaved.dirtyFiles) && unsaved.dirtyFiles.length > 0))) {
+        return {
+          blocked: true,
+          payload: {
+            ok: false,
+            needsSaveConfirmation: true,
+            targetName,
+            dirtyFiles: unsaved.dirtyFiles || [],
+            dialog: unsaved.dialog || null,
+            message:
+              unsaved.dialog?.message ||
+              'IDE に未保存の変更があります。フォルダを切り替える前に保存しますか？',
+            detail:
+              unsaved.dialog?.detail ||
+              '保存しない場合、未保存の変更内容は失われます。',
+          },
+        };
+      }
+      return { blocked: false };
+    }
+
+    if (
+      (unsavedAction === 'save' || unsavedAction === 'discard') &&
+      typeof bridge.resolveWorkbenchUnsavedState === 'function'
+    ) {
+      const resolved = await bridge.resolveWorkbenchUnsavedState(unsavedAction).catch(() => null);
+      if (resolved && resolved.hasDialog) {
+        return {
+          blocked: true,
+          payload: {
+            ok: false,
+            needsSaveConfirmation: true,
+            targetName,
+            dirtyFiles: resolved.remainingDirtyFiles || [],
+            dialog: resolved.dialog,
+            message: resolved.dialog?.message || 'IDE 側で保存確認ダイアログが表示されています。',
+            detail: resolved.dialog?.detail || '',
+          },
+        };
+      }
+      if (
+        unsavedAction === 'save' &&
+        resolved &&
+        Array.isArray(resolved.remainingDirtyFiles) &&
+        resolved.remainingDirtyFiles.length > 0
+      ) {
+        return {
+          blocked: true,
+          payload: {
+            ok: false,
+            needsSaveConfirmation: true,
+            saveIncomplete: true,
+            targetName,
+            dirtyFiles: resolved.remainingDirtyFiles,
+            dialog: null,
+            message: '一部の未保存ファイルを自動保存できませんでした（新規無題ファイルなど）。',
+            detail: 'IDE で保存先を指定するか、「保存せずに切替」または「キャンセル」を選択してください。',
+          },
+        };
+      }
+    }
+
+    return { blocked: false };
+  }
+
   app.get('/api/workspaces', auth.requireAuth, (req, res) => {
     try {
       const folders = wsMgr.listWorkspaces(workspaceRoot);
       res.json({
         root: workspaceRoot,
+        defaultRoot: DEFAULT_WORKSPACE_ROOT,
         currentWorkspace: bridge.getState().currentWorkspace || null,
         folders,
       });
     } catch (err) {
-      sendError(res, err, 'Failed to list workspaces.');
+      res.status(400).json({
+        error: err?.message || 'Failed to list workspaces.',
+        root: workspaceRoot,
+        defaultRoot: DEFAULT_WORKSPACE_ROOT,
+      });
     }
   });
 
-  app.post('/api/workspaces/open', auth.requireAuth, (req, res) => {
+  app.put('/api/workspaces/root', auth.requireAuth, (req, res) => {
+    try {
+      const nextRoot = wsMgr.normalizeWorkspaceRoot(req.body?.root);
+      workspaceRoot = nextRoot;
+      let persisted = false;
+      try {
+        persisted = persistWorkspaceRoot(config.configPath, workspaceRoot);
+      } catch {
+        persisted = false;
+      }
+      const folders = wsMgr.listWorkspaces(workspaceRoot);
+      res.json({
+        ok: true,
+        root: workspaceRoot,
+        defaultRoot: DEFAULT_WORKSPACE_ROOT,
+        persisted,
+        currentWorkspace: bridge.getState().currentWorkspace || null,
+        folders,
+      });
+    } catch (err) {
+      sendError(res, err, 'ルートフォルダの変更に失敗しました。');
+    }
+  });
+
+  app.post('/api/workspaces/open', auth.requireAuth, async (req, res) => {
     try {
       const name = req.body?.name;
+      const unsavedAction = typeof req.body?.unsavedAction === 'string' ? req.body.unsavedAction.trim() : '';
+
+      const check = await checkOrResolveUnsavedBeforeSwitch(name, unsavedAction);
+      if (check.blocked) {
+        res.json(check.payload);
+        return;
+      }
+
       const result = wsMgr.openWorkspaceInIde(workspaceRoot, name);
       bridge.scheduleTargetRescan(result?.path || null);
       res.json(result);
@@ -307,10 +428,20 @@ export function createAppServer(config, deps = {}) {
     }
   });
 
-  app.post('/api/workspaces/create', auth.requireAuth, (req, res) => {
+  app.post('/api/workspaces/create', auth.requireAuth, async (req, res) => {
     try {
       const name = req.body?.name;
       const openAfterCreate = req.body?.openAfterCreate !== false;
+      const unsavedAction = typeof req.body?.unsavedAction === 'string' ? req.body.unsavedAction.trim() : '';
+
+      if (openAfterCreate) {
+        const check = await checkOrResolveUnsavedBeforeSwitch(name, unsavedAction);
+        if (check.blocked) {
+          res.json(check.payload);
+          return;
+        }
+      }
+
       const created = wsMgr.createWorkspace(workspaceRoot, name);
       if (openAfterCreate) {
         wsMgr.openWorkspaceInIde(workspaceRoot, created.name);

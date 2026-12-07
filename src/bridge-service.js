@@ -8,6 +8,9 @@ import {
   buildClickModelOptionScript,
   buildClickSubmenuItemScript,
   buildClickViewUsageScript,
+  buildClickWorkbenchDialogButtonScript,
+  buildFocusDirtyTabScript,
+  buildInspectWorkbenchUnsavedScript,
   buildCloseModelMenuScript,
   buildCloseUsageModalScript,
   buildDomEnterFallbackScript,
@@ -858,6 +861,170 @@ export class BridgeService extends EventEmitter {
       this.poll(true).catch(() => {});
     }, 250);
     return res;
+  }
+
+
+  /**
+   * Run a callback against the Antigravity IDE workbench page CDP target (parent of the chat iframe).
+   * @template T
+   * @param {(client: CdpClient) => Promise<T>} fn
+   * @returns {Promise<T | null>}
+   */
+  async withWorkbenchTarget(fn) {
+    if (this.cdp.state !== 'connected' || typeof this.cdp.listTargets !== 'function') {
+      return null;
+    }
+
+    const targets = await this.cdp.listTargets().catch(() => []);
+    const pageTargets = targets.filter(
+      (t) =>
+        t &&
+        t.webSocketDebuggerUrl &&
+        !String(t.url || '').startsWith('devtools://') &&
+        t.type === 'page'
+    );
+    if (pageTargets.length === 0) {
+      return null;
+    }
+
+    const preferred =
+      pageTargets.find((t) => String(t.url || '').toLowerCase().includes('workbench')) || pageTargets[0];
+
+    if (this.cdp.targetInfo && this.cdp.targetInfo.id === preferred.id) {
+      return fn(this.cdp);
+    }
+
+    const probe = new CdpClient({
+      cdpHost: this.config.cdpHost,
+      cdpPort: this.config.cdpPort,
+      requestTimeoutMs: 3000,
+    });
+    try {
+      await probe.openWebSocket(preferred.webSocketDebuggerUrl);
+      await probe.sendCommand('Runtime.enable');
+      await sleep(100);
+      return await fn(probe);
+    } catch {
+      return null;
+    } finally {
+      probe.close();
+    }
+  }
+
+  /**
+   * Check whether the Antigravity IDE workbench has dirty (unsaved) editor tabs
+   * or a currently visible "Do you want to save?" dialog.
+   */
+  async checkWorkbenchUnsavedState() {
+    if (this.cdp.state !== 'connected') {
+      return { connected: false, dirtyFiles: [], hasDialog: false, dialog: null };
+    }
+    const result = await this.withWorkbenchTarget(async (client) => {
+      return client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+    });
+    if (!result || typeof result !== 'object') {
+      return { connected: true, dirtyFiles: [], hasDialog: false, dialog: null };
+    }
+    return {
+      connected: true,
+      dirtyFiles: Array.isArray(result.dirtyFiles) ? result.dirtyFiles : [],
+      hasDialog: Boolean(result.hasDialog),
+      dialog: result.dialog || null,
+    };
+  }
+
+  /**
+   * Resolve unsaved changes or an open save dialog in the Antigravity IDE workbench.
+   * @param {'save' | 'discard' | 'cancel'} action
+   */
+  async resolveWorkbenchUnsavedState(action) {
+    if (this.cdp.state !== 'connected') {
+      return { ok: false, action, remainingDirtyFiles: [], hasDialog: false, dialog: null };
+    }
+
+    const resolved = await this.withWorkbenchTarget(async (client) => {
+      const initial = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+
+      if (initial && initial.hasDialog) {
+        const clicked = await client.evaluate(buildClickWorkbenchDialogButtonScript(action), { contextId: null });
+        await sleep(300);
+        const after = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+        return {
+          ok: Boolean(clicked && clicked.ok),
+          handledVia: 'dialog',
+          clickedLabel: clicked?.clickedLabel || null,
+          remainingDirtyFiles: Array.isArray(after?.dirtyFiles) ? after.dirtyFiles : [],
+          hasDialog: Boolean(after?.hasDialog),
+          dialog: after?.dialog || null,
+        };
+      }
+
+      if (action === 'cancel') {
+        return {
+          ok: true,
+          handledVia: 'noop',
+          remainingDirtyFiles: Array.isArray(initial?.dirtyFiles) ? initial.dirtyFiles : [],
+          hasDialog: false,
+          dialog: null,
+        };
+      }
+
+      let current = initial || { dirtyFiles: [], hasDialog: false, dialog: null };
+      const maxSteps = Math.min(Math.max((current.dirtyFiles?.length || 0) + 2, 1), 20);
+
+      for (let step = 0; step < maxSteps; step++) {
+        if (!Array.isArray(current.dirtyFiles) || current.dirtyFiles.length === 0) {
+          break;
+        }
+        const beforeCount = current.dirtyFiles.length;
+        const focused = await client.evaluate(buildFocusDirtyTabScript(0), { contextId: null });
+        if (!focused || !focused.ok) break;
+        await sleep(140);
+
+        if (action === 'save') {
+          // Ctrl+S (modifiers: 2 = Ctrl in CDP Input.dispatchKeyEvent)
+          await client.pressKey('s', 'KeyS', 83, 2);
+          await sleep(320);
+        } else if (action === 'discard') {
+          // Open Command Palette (F1) -> File: Revert File -> Enter
+          await client.pressKey('F1', 'F1', 112);
+          await sleep(260);
+          await client.insertText('File: Revert File');
+          await sleep(260);
+          await client.pressEnter();
+          await sleep(350);
+          const maybeConfirm = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+          if (maybeConfirm && maybeConfirm.hasDialog) {
+            await client.evaluate(buildClickWorkbenchDialogButtonScript('revert'), { contextId: null });
+            await sleep(250);
+          }
+        }
+
+        const next = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+        if (!next || next.hasDialog) {
+          current = next || current;
+          break;
+        }
+        if ((next.dirtyFiles?.length || 0) >= beforeCount) {
+          current = next;
+          break;
+        }
+        current = next;
+      }
+
+      return {
+        ok: (current.dirtyFiles?.length || 0) === 0 && !current.hasDialog,
+        handledVia: action === 'save' ? 'save_shortcut' : 'revert_command',
+        remainingDirtyFiles: Array.isArray(current.dirtyFiles) ? current.dirtyFiles : [],
+        hasDialog: Boolean(current.hasDialog),
+        dialog: current.dialog || null,
+      };
+    });
+
+    if (!resolved) {
+      return { ok: false, action, remainingDirtyFiles: [], hasDialog: false, dialog: null };
+    }
+    return { action, ...resolved };
   }
 
   scheduleTargetRescan(preferredWorkspacePath = null) {

@@ -2091,3 +2091,126 @@ body {
   gap: 6px;
   flex: 0 0 auto;
 }
+
+/* Workspace Root Path Setting Bar */
+.workspace-root-bar {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.workspace-root-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workspace-root-bar-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.workspace-root-current {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.82rem;
+  color: #93c5fd;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+
+.workspace-root-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.workspace-root-form input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 14px;
+}
+
+.workspace-root-form input:focus {
+  outline: 2px solid var(--accent);
+  border-color: transparent;
+}
+
+.workspace-root-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Unsaved Changes Confirmation Modal */
+.unsaved-confirm-detail {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #fde68a;
+  line-height: 1.45;
+}
+
+.unsaved-files-list {
+  margin: 2px 0 0;
+  padding-left: 18px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+  color: var(--text-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.unsaved-confirm-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.unsaved-confirm-actions .primary-btn,
+.unsaved-confirm-actions .ghost-btn,
+.unsaved-confirm-actions .danger-ghost-btn {
+  width: 100%;
+  min-height: 44px;
+}
+
+.danger-ghost-btn {
+  border-radius: 10px;
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fecaca;
+  font-size: 0.9rem;
+  font-weight: 700;
+  padding: 0 14px;
+  cursor: pointer;
+}
+
+.danger-ghost-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (hover: hover) {
+  .danger-ghost-btn:hover:not(:disabled) {
+    background: rgba(239, 68, 68, 0.24);
+    border-color: #ef4444;
+  }
+}

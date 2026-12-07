@@ -1606,3 +1606,143 @@ export function buildInspectDomScript() {
     };
   })()`;
 }
+
+/**
+ * Inspect VS Code / Antigravity workbench DOM for dirty (unsaved) editor tabs
+ * and any visible "Do you want to save?" confirmation dialog.
+ */
+export function buildInspectWorkbenchUnsavedScript() {
+  return `(() => {
+    ${buildSharedHelpersSource()}
+    const dirtyTabs = [];
+    const seen = new Set();
+    const tabEls = document.querySelectorAll('.tabs-container .tab.dirty, .editor-group-container .tab.dirty, [role="tab"].dirty');
+    for (const tab of tabEls) {
+      if (!isVisible(tab)) continue;
+      const labelEl = tab.querySelector('.label-name, .monaco-icon-name-container, a.label-name');
+      let name = '';
+      if (labelEl) {
+        name = (labelEl.textContent || '').replace(/\s+/g, ' ').trim();
+      }
+      if (!name) {
+        const aria = (tab.getAttribute('aria-label') || tab.getAttribute('title') || '').trim();
+        name = aria.split(',')[0].trim();
+      }
+      if (!name) name = '無題のファイル';
+      if (!seen.has(name)) {
+        seen.add(name);
+        dirtyTabs.push(name);
+      }
+    }
+
+    let dialog = null;
+    const dialogSelectors = ['.monaco-dialog-box', '.dialog-modal-block [role="dialog"]', '[role="alertdialog"]'];
+    for (const sel of dialogSelectors) {
+      const box = document.querySelector(sel);
+      if (!box || !isVisible(box)) continue;
+      const msgEl = box.querySelector('.dialog-message-text, h1, h2, [id*="dialog-message"]');
+      const detailEl = box.querySelector('.dialog-message-detail, p');
+      const message = msgEl ? (msgEl.innerText || msgEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      const detail = detailEl && detailEl !== msgEl ? (detailEl.innerText || detailEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+      const btns = Array.from(box.querySelectorAll('.dialog-buttons-row .monaco-button, .dialog-buttons-row button, button, [role="button"]'))
+        .filter((b) => isVisible(b))
+        .map((b, idx) => ({
+          index: idx,
+          label: (b.innerText || b.textContent || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim(),
+        }))
+        .filter((b) => b.label.length > 0 && b.label.length <= 40);
+
+      const fullText = (message + ' ' + detail + ' ' + btns.map((b) => b.label).join(' ')).toLowerCase();
+      const isSaveDialog =
+        /save|unsaved|保存|未保存|revert|元に戻す/.test(fullText) &&
+        btns.length > 0;
+      if (isSaveDialog) {
+        dialog = { message, detail, buttons: btns };
+        break;
+      }
+    }
+
+    return {
+      dirtyFiles: dirtyTabs,
+      hasDialog: Boolean(dialog),
+      dialog,
+    };
+  })()`;
+}
+
+/**
+ * Click/focus the N-th dirty editor tab in the VS Code / Antigravity workbench.
+ * @param {number} [index=0]
+ */
+export function buildFocusDirtyTabScript(index = 0) {
+  const safeIndex = Math.max(0, Number(index) || 0);
+  return `(() => {
+    ${buildSharedHelpersSource()}
+    const tabs = Array.from(
+      document.querySelectorAll('.tabs-container .tab.dirty, .editor-group-container .tab.dirty, [role="tab"].dirty')
+    ).filter((el) => isVisible(el));
+    if (tabs.length === 0) {
+      return { ok: false, count: 0 };
+    }
+    const target = tabs[${safeIndex}] || tabs[0];
+    try {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } catch {}
+    target.click();
+    const labelEl = target.querySelector('.label-name, .monaco-icon-name-container, a.label-name');
+    const name = labelEl
+      ? (labelEl.textContent || '').replace(/\s+/g, ' ').trim()
+      : (target.getAttribute('aria-label') || '').split(',')[0].trim();
+    return { ok: true, count: tabs.length, fileName: name };
+  })()`;
+}
+
+/**
+ * Click a button inside a visible VS Code / Antigravity workbench dialog (Save / Don't Save / Cancel / Revert).
+ * @param {'save' | 'discard' | 'cancel' | 'revert'} action
+ */
+export function buildClickWorkbenchDialogButtonScript(action) {
+  const serializedAction = JSON.stringify(String(action || ''));
+  return `(() => {
+    ${buildSharedHelpersSource()}
+    const action = ${serializedAction};
+    const dialogSelectors = ['.monaco-dialog-box', '.dialog-modal-block [role="dialog"]', '[role="alertdialog"]'];
+    let box = null;
+    for (const sel of dialogSelectors) {
+      const candidate = document.querySelector(sel);
+      if (candidate && isVisible(candidate)) {
+        box = candidate;
+        break;
+      }
+    }
+    if (!box) {
+      return { ok: false, foundDialog: false, error: 'Dialog not found.' };
+    }
+
+    const btns = Array.from(
+      box.querySelectorAll('.dialog-buttons-row .monaco-button, .dialog-buttons-row button, button, [role="button"]')
+    ).filter((b) => isVisible(b));
+
+    const matchers = {
+      save: (t) => /(^|\b)(save|save all|保存|すべて保存)(\b|$)/i.test(t) && !/don'?t|保存しない|破棄/i.test(t),
+      discard: (t) => /don'?t\s*save|保存しない|破棄|discard|revert|元に戻す/i.test(t),
+      cancel: (t) => /cancel|キャンセル|閉じる|close/i.test(t),
+      revert: (t) => /revert|元に戻す|ok|はい|yes/i.test(t),
+    };
+
+    const matcher = matchers[action] || ((t) => t.toLowerCase() === action.toLowerCase());
+    let chosen = null;
+    for (const b of btns) {
+      const label = (b.innerText || b.textContent || b.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      if (matcher(label)) {
+        chosen = { el: b, label };
+        break;
+      }
+    }
+    if (!chosen) {
+      return { ok: false, foundDialog: true, error: 'Matching dialog button not found.' };
+    }
+    chosen.el.click();
+    return { ok: true, foundDialog: true, clickedLabel: chosen.label };
+  })()`;
+}

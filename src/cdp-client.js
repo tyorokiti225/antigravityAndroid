@@ -413,13 +413,15 @@ export class CdpClient extends EventEmitter {
     return this.sendCommand('Input.insertText', { text: String(text) });
   }
 
-  async pressKey(key, code, virtualKeyCode) {
+  async pressKey(key, code, virtualKeyCode, modifiers = 0) {
+    const modParam = modifiers ? { modifiers } : {};
     await this.sendCommand('Input.dispatchKeyEvent', {
       type: 'rawKeyDown',
       key,
       code,
       windowsVirtualKeyCode: virtualKeyCode,
       nativeVirtualKeyCode: virtualKeyCode,
+      ...modParam,
     });
     await this.sendCommand('Input.dispatchKeyEvent', {
       type: 'keyUp',
@@ -427,6 +429,7 @@ export class CdpClient extends EventEmitter {
       code,
       windowsVirtualKeyCode: virtualKeyCode,
       nativeVirtualKeyCode: virtualKeyCode,
+      ...modParam,
     });
   }
 

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createAuthManager, parseCookies } from '../src/auth.js';
-import { loadConfig } from '../src/config.js';
+import { DEFAULT_WORKSPACE_ROOT, loadConfig, persistWorkspaceRoot } from '../src/config.js';
 
 test('parseCookies decodes multiple cookies safely', () => {
   const cookies = parseCookies('foo=bar; ag_bridge_session=abc%20123; empty=');
@@ -77,6 +77,13 @@ test('loadConfig rejects placeholder password and applies env overrides', () => 
   assert.equal(loaded.port, 4000);
   assert.equal(loaded.cdpPort, 9222);
   assert.equal(loaded.password, 'MyOverridePassword123');
+  assert.equal(loaded.workspaceRoot, DEFAULT_WORKSPACE_ROOT);
+  assert.equal(loaded.workspaceRoot, 'C:\\');
+
+  const wrote = persistWorkspaceRoot(loaded.configPath, 'D:\\dev');
+  assert.equal(wrote, true);
+  const reloaded = loadConfig({ cwd: tmpDir, env: { BRIDGE_PASSWORD: 'MyOverridePassword123' } });
+  assert.equal(reloaded.workspaceRoot, 'D:\\dev');
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

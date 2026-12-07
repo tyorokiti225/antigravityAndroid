@@ -514,3 +514,144 @@ test('bridge server automatically switches from workbench page to late-appearing
     await mockCdp.stop();
   }
 });
+
+test('workspace root can be updated via API and folder switch prompts on IDE unsaved changes', async () => {
+  const mockCdp = createMockCdpServer({ port: 0 });
+  const cdpPort = await mockCdp.start();
+  const tmpRootA = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-root-a-'));
+  const tmpRootB = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-root-b-'));
+  const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-cfg-'));
+  const cfgPath = path.join(tmpCfgDir, 'config.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ password: 'TestBridgePassword!2026', workspaceRoot: tmpRootA }, null, 2),
+    'utf8'
+  );
+  fs.mkdirSync(path.join(tmpRootA, 'alpha'));
+  fs.mkdirSync(path.join(tmpRootB, 'beta'));
+
+  const openedCalls = [];
+  const resolveCalls = [];
+  let simulatedDirtyFiles = ['app.js', 'styles.css'];
+
+  const appServer = createAppServer(
+    {
+      host: '127.0.0.1',
+      port: 0,
+      cdpHost: '127.0.0.1',
+      cdpPort,
+      password: 'TestBridgePassword!2026',
+      pollIntervalMs: 100,
+      sessionTtlMs: 60000,
+      workspaceRoot: tmpRootA,
+      configPath: cfgPath,
+      targetUrlHints: ['workbench', 'antigravity'],
+    },
+    {
+      workspaceManager: {
+        openWorkspaceInIde: (root, name) => {
+          openedCalls.push({ root, name });
+          return { ok: true, name, path: path.join(root, name) };
+        },
+      },
+    }
+  );
+
+  // Stub workbench unsaved inspection/resolution on bridge
+  appServer.bridge.checkWorkbenchUnsavedState = async () => ({
+    connected: true,
+    dirtyFiles: [...simulatedDirtyFiles],
+    hasDialog: false,
+    dialog: null,
+  });
+  appServer.bridge.resolveWorkbenchUnsavedState = async (action) => {
+    resolveCalls.push(action);
+    if (action === 'save' || action === 'discard') {
+      simulatedDirtyFiles = [];
+    }
+    return {
+      ok: true,
+      action,
+      remainingDirtyFiles: [...simulatedDirtyFiles],
+      hasDialog: false,
+      dialog: null,
+    };
+  };
+
+  const addr = await appServer.start();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const loginRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'TestBridgePassword!2026' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const cookie = loginRes.headers.get('set-cookie').split(';')[0];
+
+    await waitFor(async () => {
+      const st = await (await fetch(`${baseUrl}/api/status`, { headers: { Cookie: cookie } })).json();
+      return st.state === 'connected';
+    });
+
+    // 1. Update workspaceRoot via PUT /api/workspaces/root
+    const putRoot = await fetch(`${baseUrl}/api/workspaces/root`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ root: tmpRootB }),
+    });
+    assert.equal(putRoot.status, 200);
+    const putRootData = await putRoot.json();
+    assert.equal(putRootData.ok, true);
+    assert.equal(putRootData.root, path.resolve(tmpRootB));
+    assert.equal(putRootData.defaultRoot, 'C:\\');
+    assert.equal(putRootData.persisted, true);
+    assert.ok(putRootData.folders.some((f) => f.name === 'beta'));
+
+    const savedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    assert.equal(savedCfg.workspaceRoot, path.resolve(tmpRootB));
+
+    // 2. Switching folder while IDE has dirty files should ask for save confirmation instead of opening immediately
+    const openFirst = await fetch(`${baseUrl}/api/workspaces/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'beta' }),
+    });
+    assert.equal(openFirst.status, 200);
+    const openFirstData = await openFirst.json();
+    assert.equal(openFirstData.ok, false);
+    assert.equal(openFirstData.needsSaveConfirmation, true);
+    assert.deepEqual(openFirstData.dirtyFiles, ['app.js', 'styles.css']);
+    assert.equal(openedCalls.length, 0);
+
+    // 3. Cancelling should not open the folder
+    const cancelRes = await fetch(`${baseUrl}/api/workspaces/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'beta', unsavedAction: 'cancel' }),
+    });
+    const cancelData = await cancelRes.json();
+    assert.equal(cancelData.cancelled, true);
+    assert.equal(openedCalls.length, 0);
+
+    // 4. Choosing "save" resolves dirty files and opens the target folder
+    const saveRes = await fetch(`${baseUrl}/api/workspaces/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ name: 'beta', unsavedAction: 'save' }),
+    });
+    const saveData = await saveRes.json();
+    assert.equal(saveData.ok, true);
+    assert.equal(saveData.name, 'beta');
+    assert.equal(openedCalls.length, 1);
+    assert.equal(openedCalls[0].name, 'beta');
+    assert.deepEqual(resolveCalls, ['cancel', 'save']);
+  } finally {
+    await appServer.stop();
+    await mockCdp.stop();
+    fs.rmSync(tmpRootA, { recursive: true, force: true });
+    fs.rmSync(tmpRootB, { recursive: true, force: true });
+    fs.rmSync(tmpCfgDir, { recursive: true, force: true });
+  }
+});

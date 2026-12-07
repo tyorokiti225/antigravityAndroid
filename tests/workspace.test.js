@@ -10,6 +10,7 @@ import {
   launchIdeWithCdp,
   listWorkspaceFiles,
   listWorkspaces,
+  normalizeWorkspaceRoot,
   readWorkspaceFile,
   openWorkspaceInIde,
   resolveSafeChildPath,
@@ -202,4 +203,19 @@ test('launchIdeWithCdp skips launch when CDP is active and spawns IDE with CDP p
   assert.equal(calls.length, 1);
   assert.equal(calls[0].exe, 'C:\\Mock\\Antigravity IDE.exe');
   assert.deepEqual(calls[0].args, ['--remote-debugging-port=9000']);
+});
+
+test('normalizeWorkspaceRoot validates directories, trims quotes, and rejects invalid paths', () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-root-'));
+  const filePath = path.join(tmpRoot, 'sample.txt');
+  fs.writeFileSync(filePath, 'ok', 'utf8');
+  try {
+    assert.equal(normalizeWorkspaceRoot(tmpRoot), path.resolve(tmpRoot));
+    assert.equal(normalizeWorkspaceRoot(` "${tmpRoot}" `), path.resolve(tmpRoot));
+    assert.throws(() => normalizeWorkspaceRoot(''), /入力してください/);
+    assert.throws(() => normalizeWorkspaceRoot(path.join(tmpRoot, 'does-not-exist')), /見つかりません/);
+    assert.throws(() => normalizeWorkspaceRoot(filePath), /フォルダではありません/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

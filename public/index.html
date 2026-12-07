@@ -262,6 +262,28 @@
         </div>
 
         <div id="ws-panel-folders" class="ws-panel" hidden>
+          <div class="workspace-root-bar">
+            <div class="workspace-root-bar-head">
+              <span class="workspace-root-bar-label">ルートフォルダ</span>
+              <button type="button" id="workspace-root-edit-btn" class="icon-btn compact">設定</button>
+            </div>
+            <div id="workspace-root-current" class="workspace-root-current">C:\</div>
+            <form id="workspace-root-form" class="workspace-root-form" hidden>
+              <input
+                id="workspace-root-input"
+                type="text"
+                placeholder="例: C:\ または C:\xampp\htdocs"
+                aria-label="ルートフォルダのパス"
+                spellcheck="false"
+                required
+              />
+              <div class="workspace-root-form-actions">
+                <button type="button" id="workspace-root-reset-btn" class="icon-btn compact">初期値 (C:\)</button>
+                <button type="button" id="workspace-root-cancel-btn" class="icon-btn compact">キャンセル</button>
+                <button type="submit" id="workspace-root-save-btn" class="icon-btn compact primary-chip">保存</button>
+              </div>
+            </form>
+          </div>
           <form id="workspace-create-form" class="workspace-create-form">
             <input
               id="workspace-new-name"
@@ -405,6 +427,32 @@
         <div class="confirm-actions">
           <button type="button" id="ps-confirm-back-btn" class="ghost-btn">キャンセル</button>
           <button type="button" id="ps-confirm-run-btn" class="primary-btn compact-primary">実行する</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="unsaved-confirm-modal" class="modal-backdrop modal-center" hidden role="alertdialog" aria-modal="true" aria-labelledby="unsaved-confirm-title">
+      <div class="modal-dialog-card">
+        <div class="confirm-dialog-head">
+          <span class="confirm-dialog-badge" aria-hidden="true">!</span>
+          <h2 id="unsaved-confirm-title">変更を保存しますか？</h2>
+        </div>
+        <p id="unsaved-confirm-message" class="confirm-dialog-lead">
+          未保存の変更があるため、フォルダを切り替えられません。切り替え前に保存しますか？
+        </p>
+        <p id="unsaved-confirm-detail" class="unsaved-confirm-detail" hidden></p>
+        <div id="unsaved-confirm-target-box" class="confirm-box">
+          <div class="confirm-box-label">切替先フォルダ</div>
+          <div id="unsaved-confirm-target" class="confirm-box-value"></div>
+        </div>
+        <div id="unsaved-confirm-files-box" class="confirm-box" hidden>
+          <div class="confirm-box-label">未保存のファイル</div>
+          <ul id="unsaved-confirm-files" class="unsaved-files-list"></ul>
+        </div>
+        <div class="unsaved-confirm-actions">
+          <button type="button" id="unsaved-save-btn" class="primary-btn compact-primary">保存して切替</button>
+          <button type="button" id="unsaved-discard-btn" class="danger-ghost-btn">保存せずに切替</button>
+          <button type="button" id="unsaved-cancel-btn" class="ghost-btn">キャンセル</button>
         </div>
       </div>
     </div>

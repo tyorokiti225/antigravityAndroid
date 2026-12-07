@@ -66,6 +66,23 @@ const el = {
   workspaceModal: document.getElementById('workspace-modal'),
   workspaceModalClose: document.getElementById('workspace-modal-close'),
   workspaceRootLabel: document.getElementById('workspace-root-label'),
+  workspaceRootEditBtn: document.getElementById('workspace-root-edit-btn'),
+  workspaceRootCurrent: document.getElementById('workspace-root-current'),
+  workspaceRootForm: document.getElementById('workspace-root-form'),
+  workspaceRootInput: document.getElementById('workspace-root-input'),
+  workspaceRootResetBtn: document.getElementById('workspace-root-reset-btn'),
+  workspaceRootCancelBtn: document.getElementById('workspace-root-cancel-btn'),
+  workspaceRootSaveBtn: document.getElementById('workspace-root-save-btn'),
+  unsavedConfirmModal: document.getElementById('unsaved-confirm-modal'),
+  unsavedConfirmTitle: document.getElementById('unsaved-confirm-title'),
+  unsavedConfirmMessage: document.getElementById('unsaved-confirm-message'),
+  unsavedConfirmDetail: document.getElementById('unsaved-confirm-detail'),
+  unsavedConfirmTarget: document.getElementById('unsaved-confirm-target'),
+  unsavedConfirmFilesBox: document.getElementById('unsaved-confirm-files-box'),
+  unsavedConfirmFiles: document.getElementById('unsaved-confirm-files'),
+  unsavedSaveBtn: document.getElementById('unsaved-save-btn'),
+  unsavedDiscardBtn: document.getElementById('unsaved-discard-btn'),
+  unsavedCancelBtn: document.getElementById('unsaved-cancel-btn'),
   workspaceCreateForm: document.getElementById('workspace-create-form'),
   workspaceNewName: document.getElementById('workspace-new-name'),
   workspaceCreateBtn: document.getElementById('workspace-create-btn'),
@@ -148,10 +165,12 @@ const appState = {
     snapshotHtml: '',
   },
   workspaceData: {
-    root: '',
+    root: 'C:\\',
+    defaultRoot: 'C:\\',
     currentWorkspace: null,
     folders: [],
   },
+  pendingFolderSwitch: null,
   fileBrowser: {
     activeTab: 'files', // 'files' | 'folders'
     currentPath: '',
@@ -1212,27 +1231,7 @@ function renderWorkspaceList() {
     }
 
     btn.addEventListener('click', async () => {
-      el.workspaceList.querySelectorAll('button').forEach((b) => {
-        b.disabled = true;
-      });
-      try {
-        await apiFetch('/api/workspaces/open', {
-          method: 'POST',
-          body: JSON.stringify({ name: folder.name }),
-        });
-        appState.fileBrowser.entries = [];
-        appState.fileBrowser.currentPath = '';
-        appState.fileBrowser.parentPath = null;
-        appState.fileBrowser.viewingFile = null;
-        appState.fileBrowser.editing = false;
-        showToast(`フォルダ切替: ${folder.name}（数秒で反映されます）`, 3500);
-        closeWorkspaceModal();
-      } catch (err) {
-        showToast(`切替失敗: ${err.message}`);
-        el.workspaceList.querySelectorAll('button').forEach((b) => {
-          b.disabled = false;
-        });
-      }
+      await requestWorkspaceSwitch('open', folder.name);
     });
 
     el.workspaceList.appendChild(btn);
@@ -1449,11 +1448,170 @@ async function openWorkspaceFileViewer(relPath) {
   }
 }
 
+function renderWorkspaceRootControls() {
+  const root = appState.workspaceData.root || appState.workspaceData.defaultRoot || 'C:\\';
+  const defRoot = appState.workspaceData.defaultRoot || 'C:\\';
+  el.workspaceRootCurrent.textContent = root;
+  el.workspaceRootResetBtn.textContent = `初期値 (${defRoot})`;
+  if (appState.fileBrowser.activeTab === 'folders') {
+    el.workspaceRootLabel.textContent = `ルート: ${root}`;
+  }
+}
+
+function setWorkspaceRootFormOpen(open) {
+  el.workspaceRootForm.hidden = !open;
+  el.workspaceRootEditBtn.textContent = open ? '閉じる' : '設定';
+  if (open) {
+    el.workspaceRootInput.value = appState.workspaceData.root || appState.workspaceData.defaultRoot || 'C:\\';
+    el.workspaceRootInput.focus();
+    el.workspaceRootInput.select();
+  }
+}
+
+function hasUnsavedWebEditorChanges() {
+  return Boolean(
+    appState.fileBrowser.editing &&
+      appState.fileBrowser.viewingFile &&
+      el.fileEditorTextarea.value !== (appState.fileBrowser.viewingFile.content || '')
+  );
+}
+
+function setWorkspaceButtonsDisabled(disabled) {
+  el.workspaceList.querySelectorAll('button').forEach((b) => {
+    b.disabled = disabled;
+  });
+  el.workspaceCreateBtn.disabled = disabled;
+}
+
+function setUnsavedModalBusy(busy) {
+  el.unsavedSaveBtn.disabled = busy;
+  el.unsavedDiscardBtn.disabled = busy;
+  el.unsavedCancelBtn.disabled = busy;
+}
+
+function closeUnsavedConfirmModal() {
+  appState.pendingFolderSwitch = null;
+  el.unsavedConfirmModal.hidden = true;
+  setUnsavedModalBusy(false);
+}
+
+function openUnsavedConfirmModal({ source, mode, folderName, message, detail, dirtyFiles = [] }) {
+  appState.pendingFolderSwitch = { source, mode, folderName };
+  el.unsavedConfirmTitle.textContent = '変更を保存しますか？';
+  el.unsavedConfirmMessage.textContent =
+    message || '未保存の変更があるため、フォルダを切り替えられません。切り替え前に保存しますか？';
+
+  if (detail) {
+    el.unsavedConfirmDetail.textContent = detail;
+    el.unsavedConfirmDetail.hidden = false;
+  } else {
+    el.unsavedConfirmDetail.textContent = '';
+    el.unsavedConfirmDetail.hidden = true;
+  }
+
+  el.unsavedConfirmTarget.textContent = folderName;
+
+  el.unsavedConfirmFiles.innerHTML = '';
+  const files = Array.isArray(dirtyFiles) ? dirtyFiles.filter(Boolean) : [];
+  if (files.length > 0) {
+    for (const f of files) {
+      const li = document.createElement('li');
+      li.textContent = f;
+      el.unsavedConfirmFiles.appendChild(li);
+    }
+    el.unsavedConfirmFilesBox.hidden = false;
+  } else {
+    el.unsavedConfirmFilesBox.hidden = true;
+  }
+
+  setUnsavedModalBusy(false);
+  el.unsavedConfirmModal.hidden = false;
+  el.unsavedSaveBtn.focus();
+}
+
+function resetFileBrowserAfterSwitch() {
+  appState.fileBrowser.entries = [];
+  appState.fileBrowser.currentPath = '';
+  appState.fileBrowser.parentPath = null;
+  appState.fileBrowser.viewingFile = null;
+  appState.fileBrowser.editing = false;
+  el.fileEditorWrap.hidden = true;
+  el.fileViewerCode.hidden = false;
+  el.fileEditBtn.hidden = false;
+  el.fileViewerView.hidden = true;
+  el.fileBrowserView.hidden = false;
+}
+
+async function performWorkspaceSwitch(mode, name, unsavedAction = '') {
+  setWorkspaceButtonsDisabled(true);
+  try {
+    const endpoint = mode === 'create' ? '/api/workspaces/create' : '/api/workspaces/open';
+    const payload =
+      mode === 'create'
+        ? { name, openAfterCreate: true, ...(unsavedAction ? { unsavedAction } : {}) }
+        : { name, ...(unsavedAction ? { unsavedAction } : {}) };
+
+    const res = await apiFetch(endpoint, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+
+    if (res && res.needsSaveConfirmation) {
+      setWorkspaceButtonsDisabled(false);
+      openUnsavedConfirmModal({
+        source: 'ide',
+        mode,
+        folderName: name,
+        message: res.message,
+        detail: res.detail,
+        dirtyFiles: res.dirtyFiles || [],
+      });
+      return { blocked: true };
+    }
+
+    if (res && res.cancelled) {
+      setWorkspaceButtonsDisabled(false);
+      return { blocked: true, cancelled: true };
+    }
+
+    resetFileBrowserAfterSwitch();
+    if (mode === 'create') {
+      el.workspaceNewName.value = '';
+      showToast(`作成して開きました: ${name}`, 3500);
+    } else {
+      showToast(`フォルダ切替: ${name}（数秒で反映されます）`, 3500);
+    }
+    closeWorkspaceModal();
+    return { blocked: false };
+  } catch (err) {
+    showToast(`${mode === 'create' ? '作成' : '切替'}失敗: ${err.message}`);
+    setWorkspaceButtonsDisabled(false);
+    return { blocked: true, error: err };
+  }
+}
+
+async function requestWorkspaceSwitch(mode, name) {
+  if (hasUnsavedWebEditorChanges()) {
+    const editingName = appState.fileBrowser.viewingFile?.path || appState.fileBrowser.viewingFile?.name || '編集中のファイル';
+    openUnsavedConfirmModal({
+      source: 'web_editor',
+      mode,
+      folderName: name,
+      message: 'Web エディタで編集中のファイルに未保存の変更があります。フォルダを切り替える前に保存しますか？',
+      detail: '保存しない場合、編集中の変更内容は破棄されます。',
+      dirtyFiles: [editingName],
+    });
+    return;
+  }
+  await performWorkspaceSwitch(mode, name);
+}
+
 async function openWorkspaceModal() {
   el.workspaceModal.hidden = false;
   el.workspaceLoading.hidden = false;
   el.workspaceList.innerHTML = '';
   el.workspaceSearchInput.value = '';
+  setWorkspaceRootFormOpen(false);
 
   const hasCurrentWs = Boolean(appState.bridgeState?.currentWorkspace);
   switchWorkspaceTab(hasCurrentWs ? 'files' : 'folders');
@@ -1464,17 +1622,24 @@ async function openWorkspaceModal() {
 
   try {
     const data = await apiFetch('/api/workspaces');
-    appState.workspaceData = data;
-    if (appState.fileBrowser.activeTab === 'folders') {
-      el.workspaceRootLabel.textContent = `ルート: ${data.root || ''}`;
-    }
+    appState.workspaceData = {
+      root: data.root || data.defaultRoot || 'C:\\',
+      defaultRoot: data.defaultRoot || 'C:\\',
+      currentWorkspace: data.currentWorkspace || null,
+      folders: Array.isArray(data.folders) ? data.folders : [],
+    };
+    renderWorkspaceRootControls();
     el.workspaceLoading.hidden = true;
     renderWorkspaceList();
   } catch (err) {
     el.workspaceLoading.hidden = true;
+    renderWorkspaceRootControls();
+    const empty = document.createElement('p');
+    empty.className = 'model-loading';
+    empty.textContent = `フォルダ一覧取得失敗: ${err.message}（「設定」からルートフォルダを変更してください）`;
+    el.workspaceList.appendChild(empty);
     if (!hasCurrentWs) {
-      showToast(`フォルダ一覧取得失敗: ${err.message}`);
-      closeWorkspaceModal();
+      setWorkspaceRootFormOpen(true);
     }
   }
 }
@@ -1622,24 +1787,101 @@ el.fileCopyBtn.addEventListener('click', async () => {
   }
 });
 
+el.workspaceRootEditBtn.addEventListener('click', () => {
+  setWorkspaceRootFormOpen(el.workspaceRootForm.hidden);
+});
+el.workspaceRootCancelBtn.addEventListener('click', () => {
+  setWorkspaceRootFormOpen(false);
+});
+el.workspaceRootResetBtn.addEventListener('click', () => {
+  el.workspaceRootInput.value = appState.workspaceData.defaultRoot || 'C:\\';
+  el.workspaceRootInput.focus();
+});
+el.workspaceRootForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const nextRoot = el.workspaceRootInput.value.trim();
+  if (!nextRoot) return;
+  el.workspaceRootSaveBtn.disabled = true;
+  el.workspaceRootSaveBtn.textContent = '保存中...';
+  try {
+    const data = await apiFetch('/api/workspaces/root', {
+      method: 'PUT',
+      body: JSON.stringify({ root: nextRoot }),
+    });
+    appState.workspaceData = {
+      root: data.root || nextRoot,
+      defaultRoot: data.defaultRoot || 'C:\\',
+      currentWorkspace: data.currentWorkspace || appState.workspaceData.currentWorkspace,
+      folders: Array.isArray(data.folders) ? data.folders : [],
+    };
+    renderWorkspaceRootControls();
+    renderWorkspaceList();
+    setWorkspaceRootFormOpen(false);
+    showToast(`ルートフォルダを設定しました: ${appState.workspaceData.root}`, 3200);
+  } catch (err) {
+    showToast(`ルート設定失敗: ${err.message}`);
+  } finally {
+    el.workspaceRootSaveBtn.disabled = false;
+    el.workspaceRootSaveBtn.textContent = '保存';
+  }
+});
+
+el.unsavedSaveBtn.addEventListener('click', async () => {
+  const pending = appState.pendingFolderSwitch;
+  if (!pending) return;
+  setUnsavedModalBusy(true);
+  if (pending.source === 'web_editor') {
+    await saveEditedFile();
+    if (hasUnsavedWebEditorChanges()) {
+      setUnsavedModalBusy(false);
+      return;
+    }
+    closeUnsavedConfirmModal();
+    await performWorkspaceSwitch(pending.mode, pending.folderName);
+  } else {
+    closeUnsavedConfirmModal();
+    await performWorkspaceSwitch(pending.mode, pending.folderName, 'save');
+  }
+});
+
+el.unsavedDiscardBtn.addEventListener('click', async () => {
+  const pending = appState.pendingFolderSwitch;
+  if (!pending) return;
+  setUnsavedModalBusy(true);
+  if (pending.source === 'web_editor') {
+    setFileEditMode(false);
+    closeUnsavedConfirmModal();
+    await performWorkspaceSwitch(pending.mode, pending.folderName);
+  } else {
+    closeUnsavedConfirmModal();
+    await performWorkspaceSwitch(pending.mode, pending.folderName, 'discard');
+  }
+});
+
+async function handleUnsavedCancel() {
+  const pending = appState.pendingFolderSwitch;
+  closeUnsavedConfirmModal();
+  setWorkspaceButtonsDisabled(false);
+  if (pending && pending.source === 'ide') {
+    apiFetch('/api/workspaces/open', {
+      method: 'POST',
+      body: JSON.stringify({ name: pending.folderName, unsavedAction: 'cancel' }),
+    }).catch(() => {});
+  }
+}
+
+el.unsavedCancelBtn.addEventListener('click', handleUnsavedCancel);
+el.unsavedConfirmModal.addEventListener('click', (e) => {
+  if (e.target === el.unsavedConfirmModal) {
+    handleUnsavedCancel();
+  }
+});
+
 el.workspaceCreateForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   const name = el.workspaceNewName.value.trim();
   if (!name) return;
-  el.workspaceCreateBtn.disabled = true;
-  try {
-    await apiFetch('/api/workspaces/create', {
-      method: 'POST',
-      body: JSON.stringify({ name, openAfterCreate: true }),
-    });
-    el.workspaceNewName.value = '';
-    showToast(`作成して開きました: ${name}`, 3500);
-    closeWorkspaceModal();
-  } catch (err) {
-    showToast(`作成失敗: ${err.message}`);
-  } finally {
-    el.workspaceCreateBtn.disabled = false;
-  }
+  await requestWorkspaceSwitch('create', name);
 });
 
 // Conversation history modal
