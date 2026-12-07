@@ -865,16 +865,13 @@ export class BridgeService extends EventEmitter {
 
 
   /**
-   * Run a callback against the Antigravity IDE workbench page CDP target (parent of the chat iframe).
-   * @template T
-   * @param {(client: CdpClient) => Promise<T>} fn
-   * @returns {Promise<T | null>}
+   * List and prioritize all non-DevTools page targets (workbench windows) from CDP.
+   * @returns {Promise<Array<object>>}
    */
-  async withWorkbenchTarget(fn) {
-    if (this.cdp.state !== 'connected' || typeof this.cdp.listTargets !== 'function') {
-      return null;
+  async listWorkbenchPageTargets() {
+    if (typeof this.cdp.listTargets !== 'function') {
+      return [];
     }
-
     const targets = await this.cdp.listTargets().catch(() => []);
     const pageTargets = targets.filter(
       (t) =>
@@ -883,24 +880,47 @@ export class BridgeService extends EventEmitter {
         !String(t.url || '').startsWith('devtools://') &&
         t.type === 'page'
     );
-    if (pageTargets.length === 0) {
-      return null;
-    }
 
-    const preferred =
-      pageTargets.find((t) => String(t.url || '').toLowerCase().includes('workbench')) || pageTargets[0];
+    const wsName = this.state.currentWorkspace
+      ? String(this.state.currentWorkspace).replace(/[\\/]+$/, '').split(/[\\/]/).pop().toLowerCase()
+      : '';
 
-    if (this.cdp.targetInfo && this.cdp.targetInfo.id === preferred.id) {
+    const scorePage = (t) => {
+      let score = 0;
+      const url = String(t.url || '').toLowerCase();
+      const title = String(t.title || '');
+      if (this.lastUnsavedWorkbenchTargetId && t.id === this.lastUnsavedWorkbenchTargetId) score += 200;
+      if (/^[●•]/.test(title.trim())) score += 150;
+      if (url.includes('workbench')) score += 100;
+      if (wsName && (title.toLowerCase().includes(wsName) || decodeURIComponent(url).toLowerCase().includes(wsName))) {
+        score += 80;
+      }
+      if (title.toLowerCase().includes('antigravity')) score += 20;
+      return score;
+    };
+
+    return pageTargets.sort((a, b) => scorePage(b) - scorePage(a));
+  }
+
+  /**
+   * Run a callback against a specific CDP target (reusing this.cdp when already attached to it).
+   * @template T
+   * @param {object} target
+   * @param {(client: CdpClient) => Promise<T>} fn
+   * @returns {Promise<T | null>}
+   */
+  async withPageTarget(target, fn) {
+    if (!target || !target.webSocketDebuggerUrl) return null;
+    if (this.cdp.state === 'connected' && this.cdp.targetInfo && this.cdp.targetInfo.id === target.id) {
       return fn(this.cdp);
     }
-
     const probe = new CdpClient({
       cdpHost: this.config.cdpHost,
       cdpPort: this.config.cdpPort,
       requestTimeoutMs: 3000,
     });
     try {
-      await probe.openWebSocket(preferred.webSocketDebuggerUrl);
+      await probe.openWebSocket(target.webSocketDebuggerUrl);
       await probe.sendCommand('Runtime.enable');
       await sleep(100);
       return await fn(probe);
@@ -912,24 +932,101 @@ export class BridgeService extends EventEmitter {
   }
 
   /**
-   * Check whether the Antigravity IDE workbench has dirty (unsaved) editor tabs
+   * Evaluate workbench unsaved-state inspection across the target's main and secondary execution contexts.
+   * @param {CdpClient} client
+   */
+  async inspectTargetUnsaved(client) {
+    const script = buildInspectWorkbenchUnsavedScript();
+    const mergedDirty = [];
+    const seen = new Set();
+    let dialog = null;
+
+    const addAll = (res) => {
+      if (!res || typeof res !== 'object') return;
+      if (Array.isArray(res.dirtyFiles)) {
+        for (const f of res.dirtyFiles) {
+          if (f && !seen.has(f)) {
+            seen.add(f);
+            mergedDirty.push(f);
+          }
+        }
+      }
+      if (!dialog && res.hasDialog && res.dialog) {
+        dialog = res.dialog;
+      }
+    };
+
+    try {
+      const primary = await client.evaluate(script, { contextId: null });
+      addAll(primary);
+    } catch {}
+
+    if (mergedDirty.length === 0 && !dialog && client.contexts && client.contexts.size > 0) {
+      for (const ctxId of client.contexts.keys()) {
+        try {
+          const res = await client.evaluate(script, { contextId: ctxId });
+          addAll(res);
+          if (mergedDirty.length > 0 || dialog) break;
+        } catch {}
+      }
+    }
+
+    return {
+      dirtyFiles: mergedDirty,
+      hasDialog: Boolean(dialog),
+      dialog,
+    };
+  }
+
+  /**
+   * Check whether any Antigravity IDE workbench window has dirty (unsaved) files
    * or a currently visible "Do you want to save?" dialog.
    */
   async checkWorkbenchUnsavedState() {
-    if (this.cdp.state !== 'connected') {
-      return { connected: false, dirtyFiles: [], hasDialog: false, dialog: null };
+    const pageTargets = await this.listWorkbenchPageTargets();
+    if (pageTargets.length === 0) {
+      return { connected: this.cdp.state === 'connected', dirtyFiles: [], hasDialog: false, dialog: null };
     }
-    const result = await this.withWorkbenchTarget(async (client) => {
-      return client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
-    });
-    if (!result || typeof result !== 'object') {
-      return { connected: true, dirtyFiles: [], hasDialog: false, dialog: null };
+
+    const dirtyFiles = [];
+    const seen = new Set();
+    let dialog = null;
+    let matchedTargetId = null;
+
+    const addFile = (name) => {
+      const cleaned = String(name || '').replace(/^[●•*]\s*/, '').trim();
+      if (cleaned && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        dirtyFiles.push(cleaned);
+      }
+    };
+
+    for (const target of pageTargets) {
+      const title = String(target.title || '').trim();
+      if (/^[●•]/.test(title)) {
+        const firstSeg = title.replace(/^[●•]\s*/, '').split(/\s+[-—–]\s+/)[0].trim();
+        addFile(firstSeg || '未保存のファイル');
+        if (!matchedTargetId) matchedTargetId = target.id;
+      }
+
+      const res = await this.withPageTarget(target, (client) => this.inspectTargetUnsaved(client));
+      if (res) {
+        if (res.dirtyFiles.length > 0 || res.hasDialog) {
+          if (!matchedTargetId) matchedTargetId = target.id;
+        }
+        for (const f of res.dirtyFiles) addFile(f);
+        if (!dialog && res.hasDialog && res.dialog) {
+          dialog = res.dialog;
+        }
+      }
     }
+
+    this.lastUnsavedWorkbenchTargetId = matchedTargetId;
     return {
       connected: true,
-      dirtyFiles: Array.isArray(result.dirtyFiles) ? result.dirtyFiles : [],
-      hasDialog: Boolean(result.hasDialog),
-      dialog: result.dialog || null,
+      dirtyFiles,
+      hasDialog: Boolean(dialog),
+      dialog,
     };
   }
 
@@ -938,24 +1035,29 @@ export class BridgeService extends EventEmitter {
    * @param {'save' | 'discard' | 'cancel'} action
    */
   async resolveWorkbenchUnsavedState(action) {
-    if (this.cdp.state !== 'connected') {
+    const pageTargets = await this.listWorkbenchPageTargets();
+    if (pageTargets.length === 0) {
       return { ok: false, action, remainingDirtyFiles: [], hasDialog: false, dialog: null };
     }
 
-    const resolved = await this.withWorkbenchTarget(async (client) => {
-      const initial = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+    const target =
+      pageTargets.find((t) => this.lastUnsavedWorkbenchTargetId && t.id === this.lastUnsavedWorkbenchTargetId) ||
+      pageTargets[0];
+
+    const resolved = await this.withPageTarget(target, async (client) => {
+      const initial = await this.inspectTargetUnsaved(client);
 
       if (initial && initial.hasDialog) {
         const clicked = await client.evaluate(buildClickWorkbenchDialogButtonScript(action), { contextId: null });
-        await sleep(300);
-        const after = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
+        await sleep(320);
+        const after = await this.inspectTargetUnsaved(client);
         return {
           ok: Boolean(clicked && clicked.ok),
           handledVia: 'dialog',
           clickedLabel: clicked?.clickedLabel || null,
-          remainingDirtyFiles: Array.isArray(after?.dirtyFiles) ? after.dirtyFiles : [],
-          hasDialog: Boolean(after?.hasDialog),
-          dialog: after?.dialog || null,
+          remainingDirtyFiles: after.dirtyFiles,
+          hasDialog: after.hasDialog,
+          dialog: after.dialog,
         };
       }
 
@@ -963,49 +1065,51 @@ export class BridgeService extends EventEmitter {
         return {
           ok: true,
           handledVia: 'noop',
-          remainingDirtyFiles: Array.isArray(initial?.dirtyFiles) ? initial.dirtyFiles : [],
+          remainingDirtyFiles: initial.dirtyFiles,
           hasDialog: false,
           dialog: null,
         };
       }
 
-      let current = initial || { dirtyFiles: [], hasDialog: false, dialog: null };
-      const maxSteps = Math.min(Math.max((current.dirtyFiles?.length || 0) + 2, 1), 20);
+      let current = initial;
+      const maxSteps = Math.min(Math.max((current.dirtyFiles.length || 0) + 2, 1), 20);
 
       for (let step = 0; step < maxSteps; step++) {
-        if (!Array.isArray(current.dirtyFiles) || current.dirtyFiles.length === 0) {
-          break;
-        }
+        if (current.dirtyFiles.length === 0) break;
         const beforeCount = current.dirtyFiles.length;
-        const focused = await client.evaluate(buildFocusDirtyTabScript(0), { contextId: null });
-        if (!focused || !focused.ok) break;
+        const focused = await client.evaluate(buildFocusDirtyTabScript(0), { contextId: null }).catch(() => null);
         await sleep(140);
 
         if (action === 'save') {
-          // Ctrl+S (modifiers: 2 = Ctrl in CDP Input.dispatchKeyEvent)
-          await client.pressKey('s', 'KeyS', 83, 2);
-          await sleep(320);
+          if (focused && focused.ok) {
+            // Ctrl+S (modifiers: 2 = Ctrl in CDP Input.dispatchKeyEvent)
+            await client.pressKey('s', 'KeyS', 83, 2);
+            await sleep(320);
+          } else {
+            // Fallback when tabs are hidden: Command Palette -> File: Save All
+            await client.pressKey('F1', 'F1', 112);
+            await sleep(260);
+            await client.insertText('File: Save All');
+            await sleep(260);
+            await client.pressEnter();
+            await sleep(400);
+          }
         } else if (action === 'discard') {
-          // Open Command Palette (F1) -> File: Revert File -> Enter
           await client.pressKey('F1', 'F1', 112);
           await sleep(260);
           await client.insertText('File: Revert File');
           await sleep(260);
           await client.pressEnter();
-          await sleep(350);
-          const maybeConfirm = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
-          if (maybeConfirm && maybeConfirm.hasDialog) {
-            await client.evaluate(buildClickWorkbenchDialogButtonScript('revert'), { contextId: null });
-            await sleep(250);
+          await sleep(360);
+          const maybeConfirm = await this.inspectTargetUnsaved(client);
+          if (maybeConfirm.hasDialog) {
+            await client.evaluate(buildClickWorkbenchDialogButtonScript('revert'), { contextId: null }).catch(() => {});
+            await sleep(260);
           }
         }
 
-        const next = await client.evaluate(buildInspectWorkbenchUnsavedScript(), { contextId: null });
-        if (!next || next.hasDialog) {
-          current = next || current;
-          break;
-        }
-        if ((next.dirtyFiles?.length || 0) >= beforeCount) {
+        const next = await this.inspectTargetUnsaved(client);
+        if (next.hasDialog || next.dirtyFiles.length >= beforeCount) {
           current = next;
           break;
         }
@@ -1013,11 +1117,11 @@ export class BridgeService extends EventEmitter {
       }
 
       return {
-        ok: (current.dirtyFiles?.length || 0) === 0 && !current.hasDialog,
+        ok: current.dirtyFiles.length === 0 && !current.hasDialog,
         handledVia: action === 'save' ? 'save_shortcut' : 'revert_command',
-        remainingDirtyFiles: Array.isArray(current.dirtyFiles) ? current.dirtyFiles : [],
-        hasDialog: Boolean(current.hasDialog),
-        dialog: current.dialog || null,
+        remainingDirtyFiles: current.dirtyFiles,
+        hasDialog: current.hasDialog,
+        dialog: current.dialog,
       };
     });
 

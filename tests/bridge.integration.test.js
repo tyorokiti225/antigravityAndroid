@@ -655,3 +655,25 @@ test('workspace root can be updated via API and folder switch prompts on IDE uns
     fs.rmSync(tmpCfgDir, { recursive: true, force: true });
   }
 });
+
+test('BridgeService.checkWorkbenchUnsavedState detects dirty files from workbench page title even across multiple pages', async () => {
+  const { BridgeService } = await import('../src/bridge-service.js');
+  const fakeCdp = {
+    state: 'connected',
+    targetInfo: { id: 'iframe-chat' },
+    on() {},
+    getStatus() { return { state: 'connected' }; },
+    async listTargets() {
+      return [
+        { id: 'bg-page', type: 'page', title: 'Launchpad', url: 'vscode-file://vscode-app/launchpad.html', webSocketDebuggerUrl: 'ws://127.0.0.1:1/bad' },
+        { id: 'wb-page', type: 'page', title: '● manual-test.txt - antigravityAndroid - Antigravity', url: 'vscode-file://vscode-app/workbench.html', webSocketDebuggerUrl: 'ws://127.0.0.1:1/bad2' },
+      ];
+    },
+  };
+  const bridge = new BridgeService({ cdpHost: '127.0.0.1', cdpPort: 9000 }, { cdpClient: fakeCdp });
+  bridge.withPageTarget = async () => null; // simulate DOM probe unreachable; title fallback must still catch it
+  const res = await bridge.checkWorkbenchUnsavedState();
+  assert.equal(res.connected, true);
+  assert.deepEqual(res.dirtyFiles, ['manual-test.txt']);
+  assert.equal(bridge.lastUnsavedWorkbenchTargetId, 'wb-page');
+});

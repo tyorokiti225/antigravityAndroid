@@ -286,17 +286,13 @@ export function createAppServer(config, deps = {}) {
 
   async function checkOrResolveUnsavedBeforeSwitch(targetName, unsavedAction) {
     if (unsavedAction === 'cancel') {
-      if (typeof bridge.resolveWorkbenchUnsavedState === 'function' && bridge.getStatus().state === 'connected') {
+      if (typeof bridge.resolveWorkbenchUnsavedState === 'function') {
         await bridge.resolveWorkbenchUnsavedState('cancel').catch(() => {});
       }
       return { blocked: true, payload: { ok: true, cancelled: true } };
     }
 
     if (unsavedAction === 'force') {
-      return { blocked: false };
-    }
-
-    if (bridge.getStatus().state !== 'connected') {
       return { blocked: false };
     }
 

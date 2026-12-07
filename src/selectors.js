@@ -1608,30 +1608,80 @@ export function buildInspectDomScript() {
 }
 
 /**
- * Inspect VS Code / Antigravity workbench DOM for dirty (unsaved) editor tabs
- * and any visible "Do you want to save?" confirmation dialog.
+ * Inspect VS Code / Antigravity workbench DOM for dirty (unsaved) editor tabs,
+ * dirty indicators in window title / explorer, and any visible "Do you want to save?" dialog.
  */
 export function buildInspectWorkbenchUnsavedScript() {
   return `(() => {
     ${buildSharedHelpersSource()}
     const dirtyTabs = [];
     const seen = new Set();
-    const tabEls = document.querySelectorAll('.tabs-container .tab.dirty, .editor-group-container .tab.dirty, [role="tab"].dirty');
-    for (const tab of tabEls) {
-      if (!isVisible(tab)) continue;
-      const labelEl = tab.querySelector('.label-name, .monaco-icon-name-container, a.label-name');
-      let name = '';
-      if (labelEl) {
-        name = (labelEl.textContent || '').replace(/\s+/g, ' ').trim();
+    const addDirty = (rawName) => {
+      const cleaned = String(rawName || '')
+        .replace(/^[●•*]\s*/, '')
+        .replace(/\s*[,，]\s*(dirty|unsaved|未保存).*$/i, '')
+        .replace(/\s*\((dirty|unsaved|未保存)\)$/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const name = cleaned || '無題のファイル';
+      if (!seen.has(name)) {
+        seen.add(name);
+        dirtyTabs.push(name);
       }
+    };
+
+    // 1. Standard VS Code / Antigravity dirty tabs (including scrolled tabs in .tabs-container)
+    const tabSelectors = [
+      '.tabs-container .tab.dirty',
+      '.editor-group-container .tab.dirty',
+      '[role="tab"].dirty',
+      '.title.tabs .tab.dirty',
+      '.monaco-workbench .tab[class*="dirty"]',
+      '.tabs-container .tab[aria-label*="dirty" i]',
+      '.tabs-container .tab[aria-label*="unsaved" i]',
+      '.tabs-container .tab[aria-label*="未保存"]',
+    ];
+    for (const tab of document.querySelectorAll(tabSelectors.join(', '))) {
+      const labelEl = tab.querySelector('.label-name, .monaco-icon-name-container, a.label-name');
+      let name = labelEl ? (labelEl.textContent || '').trim() : '';
       if (!name) {
         const aria = (tab.getAttribute('aria-label') || tab.getAttribute('title') || '').trim();
         name = aria.split(',')[0].trim();
       }
-      if (!name) name = '無題のファイル';
-      if (!seen.has(name)) {
-        seen.add(name);
-        dirtyTabs.push(name);
+      addDirty(name);
+    }
+
+    // 2. Tabs containing VS Code's dirty dot icon (.codicon-close-dirty / .codicon-circle-filled)
+    for (const dot of document.querySelectorAll('.tabs-container .codicon-close-dirty, .editor-group-container .codicon-close-dirty, .tab .codicon-circle-filled')) {
+      const tab = dot.closest('.tab, [role="tab"]');
+      if (!tab) continue;
+      const labelEl = tab.querySelector('.label-name, .monaco-icon-name-container, a.label-name');
+      let name = labelEl ? (labelEl.textContent || '').trim() : '';
+      if (!name) {
+        const aria = (tab.getAttribute('aria-label') || tab.getAttribute('title') || '').trim();
+        name = aria.split(',')[0].trim();
+      }
+      addDirty(name);
+    }
+
+    // 3. Single-editor / non-tab dirty title label or Open Editors dirty rows
+    for (const el of document.querySelectorAll('.editor-group-container .title.dirty, .title-label.dirty, .open-editors .monaco-list-row.dirty')) {
+      const labelEl = el.querySelector('.label-name, .monaco-icon-name-container');
+      const name = labelEl ? (labelEl.textContent || '').trim() : (el.getAttribute('aria-label') || el.textContent || '').trim();
+      if (name) addDirty(name.split(',')[0]);
+    }
+
+    // 4. Window title / document.title dirty bullet ("● filename - workspace - Antigravity")
+    const titleCandidates = [
+      document.title || '',
+      (document.querySelector('.window-title')?.textContent || ''),
+    ];
+    for (const t of titleCandidates) {
+      const trimmed = String(t).trim();
+      if (/^[●•]/.test(trimmed)) {
+        const withoutBullet = trimmed.replace(/^[●•]\s*/, '');
+        const firstSegment = withoutBullet.split(/\s+[-—–]\s+/)[0].trim();
+        if (firstSegment) addDirty(firstSegment);
       }
     }
 
@@ -1663,6 +1713,7 @@ export function buildInspectWorkbenchUnsavedScript() {
     }
 
     return {
+      title: document.title || '',
       dirtyFiles: dirtyTabs,
       hasDialog: Boolean(dialog),
       dialog,
@@ -1678,9 +1729,30 @@ export function buildFocusDirtyTabScript(index = 0) {
   const safeIndex = Math.max(0, Number(index) || 0);
   return `(() => {
     ${buildSharedHelpersSource()}
-    const tabs = Array.from(
-      document.querySelectorAll('.tabs-container .tab.dirty, .editor-group-container .tab.dirty, [role="tab"].dirty')
-    ).filter((el) => isVisible(el));
+    const seen = new Set();
+    const tabs = [];
+    const selectors = [
+      '.tabs-container .tab.dirty',
+      '.editor-group-container .tab.dirty',
+      '[role="tab"].dirty',
+      '.monaco-workbench .tab[class*="dirty"]',
+      '.tabs-container .tab[aria-label*="dirty" i]',
+      '.tabs-container .tab[aria-label*="unsaved" i]',
+      '.tabs-container .tab[aria-label*="未保存"]',
+    ];
+    for (const el of document.querySelectorAll(selectors.join(', '))) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        tabs.push(el);
+      }
+    }
+    for (const dot of document.querySelectorAll('.tabs-container .codicon-close-dirty, .editor-group-container .codicon-close-dirty, .tab .codicon-circle-filled')) {
+      const tab = dot.closest('.tab, [role="tab"]');
+      if (tab && !seen.has(tab)) {
+        seen.add(tab);
+        tabs.push(tab);
+      }
+    }
     if (tabs.length === 0) {
       return { ok: false, count: 0 };
     }

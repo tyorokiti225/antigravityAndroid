@@ -1452,6 +1452,7 @@ function renderWorkspaceRootControls() {
   const root = appState.workspaceData.root || appState.workspaceData.defaultRoot || 'C:\\';
   const defRoot = appState.workspaceData.defaultRoot || 'C:\\';
   el.workspaceRootCurrent.textContent = root;
+  el.workspaceRootCurrent.title = root;
   el.workspaceRootResetBtn.textContent = `初期値 (${defRoot})`;
   if (appState.fileBrowser.activeTab === 'folders') {
     el.workspaceRootLabel.textContent = `ルート: ${root}`;

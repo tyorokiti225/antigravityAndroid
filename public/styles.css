@@ -2092,11 +2092,11 @@ body {
   flex: 0 0 auto;
 }
 
-/* Workspace Root Path Setting Bar */
+/* Workspace Root Path Setting Bar (Compact Single-Row Responsive) */
 .workspace-root-bar {
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
   display: flex;
@@ -2105,44 +2105,57 @@ body {
   flex: 0 0 auto;
 }
 
-.workspace-root-bar-head {
+.workspace-root-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .workspace-root-bar-label {
-  font-size: 0.74rem;
+  flex: 0 0 auto;
+  font-size: 0.72rem;
   font-weight: 700;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .workspace-root-current {
+  flex: 1 1 auto;
+  min-width: 0;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   color: #93c5fd;
-  word-break: break-all;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.workspace-root-edit-btn {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 0 9px;
+  font-size: 0.74rem;
 }
 
 .workspace-root-form {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  margin-top: 4px;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
 }
 
 .workspace-root-form input {
   width: 100%;
-  min-height: 40px;
+  min-height: 36px;
   padding: 0 10px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--bg-secondary);
   color: var(--text-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 14px;
+  font-size: 13.5px;
 }
 
 .workspace-root-form input:focus {
@@ -2155,6 +2168,27 @@ body {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
+}
+
+.workspace-root-form-actions .icon-btn {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+@media (min-width: 640px) {
+  .workspace-root-form {
+    flex-direction: row;
+    align-items: center;
+  }
+  .workspace-root-form input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .workspace-root-form-actions {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+  }
 }
 
 /* Unsaved Changes Confirmation Modal */
