@@ -1618,7 +1618,7 @@ export function buildInspectWorkbenchUnsavedScript() {
     const seen = new Set();
     const addDirty = (rawName) => {
       const cleaned = String(rawName || '')
-        .replace(/^[●•*]\s*/, '')
+        .replace(/[●•*]/g, '')
         .replace(/\s*[,，]\s*(dirty|unsaved|未保存).*$/i, '')
         .replace(/\s*\((dirty|unsaved|未保存)\)$/i, '')
         .replace(/\s+/g, ' ')
@@ -1678,10 +1678,11 @@ export function buildInspectWorkbenchUnsavedScript() {
     ];
     for (const t of titleCandidates) {
       const trimmed = String(t).trim();
-      if (/^[●•]/.test(trimmed)) {
-        const withoutBullet = trimmed.replace(/^[●•]\s*/, '');
-        const firstSegment = withoutBullet.split(/\s+[-—–]\s+/)[0].trim();
-        if (firstSegment) addDirty(firstSegment);
+      if (/[●•]/.test(trimmed)) {
+        const segments = trimmed.split(/\s+[-—–]\s+/);
+        const dirtySeg = segments.find((s) => /[●•]/.test(s)) || trimmed;
+        const cleanedSeg = dirtySeg.replace(/[●•*]/g, '').trim();
+        if (cleanedSeg) addDirty(cleanedSeg);
       }
     }
 

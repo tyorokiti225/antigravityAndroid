@@ -890,7 +890,7 @@ export class BridgeService extends EventEmitter {
       const url = String(t.url || '').toLowerCase();
       const title = String(t.title || '');
       if (this.lastUnsavedWorkbenchTargetId && t.id === this.lastUnsavedWorkbenchTargetId) score += 200;
-      if (/^[●•]/.test(title.trim())) score += 150;
+      if (/[●•]/.test(title)) score += 150;
       if (url.includes('workbench')) score += 100;
       if (wsName && (title.toLowerCase().includes(wsName) || decodeURIComponent(url).toLowerCase().includes(wsName))) {
         score += 80;
@@ -994,7 +994,7 @@ export class BridgeService extends EventEmitter {
     let matchedTargetId = null;
 
     const addFile = (name) => {
-      const cleaned = String(name || '').replace(/^[●•*]\s*/, '').trim();
+      const cleaned = String(name || '').replace(/[●•*]/g, '').trim();
       if (cleaned && !seen.has(cleaned)) {
         seen.add(cleaned);
         dirtyFiles.push(cleaned);
@@ -1003,9 +1003,11 @@ export class BridgeService extends EventEmitter {
 
     for (const target of pageTargets) {
       const title = String(target.title || '').trim();
-      if (/^[●•]/.test(title)) {
-        const firstSeg = title.replace(/^[●•]\s*/, '').split(/\s+[-—–]\s+/)[0].trim();
-        addFile(firstSeg || '未保存のファイル');
+      if (/[●•]/.test(title)) {
+        const parts = title.split(/\s+[-—–]\s+/);
+        const dirtyPart = parts.find((p) => /[●•]/.test(p)) || title;
+        const cleanedName = dirtyPart.replace(/[●•*]/g, '').trim();
+        addFile(cleanedName || '未保存のファイル');
         if (!matchedTargetId) matchedTargetId = target.id;
       }
 

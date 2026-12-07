@@ -666,7 +666,7 @@ test('BridgeService.checkWorkbenchUnsavedState detects dirty files from workbenc
     async listTargets() {
       return [
         { id: 'bg-page', type: 'page', title: 'Launchpad', url: 'vscode-file://vscode-app/launchpad.html', webSocketDebuggerUrl: 'ws://127.0.0.1:1/bad' },
-        { id: 'wb-page', type: 'page', title: '● manual-test.txt - antigravityAndroid - Antigravity', url: 'vscode-file://vscode-app/workbench.html', webSocketDebuggerUrl: 'ws://127.0.0.1:1/bad2' },
+        { id: 'wb-page', type: 'page', title: 'antigravityanroid - Antigravity IDE - test.xtx●', url: 'vscode-file://vscode-app/workbench.html', webSocketDebuggerUrl: 'ws://127.0.0.1:1/bad2' },
       ];
     },
   };
@@ -674,6 +674,6 @@ test('BridgeService.checkWorkbenchUnsavedState detects dirty files from workbenc
   bridge.withPageTarget = async () => null; // simulate DOM probe unreachable; title fallback must still catch it
   const res = await bridge.checkWorkbenchUnsavedState();
   assert.equal(res.connected, true);
-  assert.deepEqual(res.dirtyFiles, ['manual-test.txt']);
+  assert.deepEqual(res.dirtyFiles, ['test.xtx']);
   assert.equal(bridge.lastUnsavedWorkbenchTargetId, 'wb-page');
 });
