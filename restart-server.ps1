@@ -6,9 +6,18 @@ $ErrorActionPreference = "Continue"
 $root = $PSScriptRoot
 Set-Location -Path $root
 
+$cfgPath = Join-Path $root "config.json"
+$port = 3563
+if (Test-Path $cfgPath) {
+  try {
+    $cfg = Get-Content -Raw -Path $cfgPath | ConvertFrom-Json
+    if ($cfg.port) { $port = [int]$cfg.port }
+  } catch {}
+}
+
 $logFile = Join-Path $env:TEMP "antigravity-bridge-restart.log"
 $ts = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-Add-Content -Path $logFile -Value "[$ts] Restart requested (Pull=$Pull)" -Encoding UTF8
+Add-Content -Path $logFile -Value "[$ts] Restart requested (Pull=$Pull, Port=$port)" -Encoding UTF8
 
 if ($Pull) {
   try {
@@ -22,7 +31,13 @@ if ($Pull) {
 $stopScript = Join-Path $root "stop-server.ps1"
 if (Test-Path $stopScript) {
   & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $stopScript | Out-Null
-  Start-Sleep -Milliseconds 600
+}
+
+# Wait until the listening port is fully released so run-bridge-daemon.ps1 never exits early
+for ($i = 0; $i -lt 25; $i++) {
+  $busy = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
+  if (-not $busy) { break }
+  Start-Sleep -Milliseconds 250
 }
 
 $vbsPath = Join-Path $root "start-bridge-bg.vbs"

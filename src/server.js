@@ -402,7 +402,8 @@ export function createAppServer(config, deps = {}) {
     try {
       const command = req.body?.command;
       const target = req.body?.target === 'bridge' ? 'bridge' : 'workspace';
-      const detached = Boolean(req.body?.detached);
+      const isSelfRestartCmd = typeof command === 'string' && /restart-server\.ps1|stop-server\.ps1/i.test(command);
+      const detached = Boolean(req.body?.detached) || isSelfRestartCmd;
       const runId = typeof req.body?.runId === 'string' && req.body.runId.trim() ? req.body.runId.trim() : null;
       const targetDir = target === 'bridge' ? BRIDGE_ROOT_DIR : bridge.getState().currentWorkspace;
       if (!targetDir) {
