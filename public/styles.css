@@ -542,21 +542,28 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .icon-btn.compact {
   min-height: 32px;
-  padding: 0 10px;
-  font-size: 0.76rem;
+  padding: 0 9px;
+  font-size: 0.75rem;
   flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .model-picker-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  max-width: 100%;
+  gap: 6px;
   min-height: 34px;
   padding: 4px 10px;
   border-radius: 999px;
@@ -1052,6 +1059,20 @@ body {
 
   .composer-footer {
     padding: 6px 10px max(8px, env(safe-area-inset-bottom));
+  }
+
+  .model-badge {
+    display: none;
+  }
+
+  .model-picker-btn {
+    padding: 4px 8px;
+    font-size: 0.75rem;
+  }
+
+  .icon-btn.compact {
+    padding: 0 8px;
+    font-size: 0.72rem;
   }
 }
 

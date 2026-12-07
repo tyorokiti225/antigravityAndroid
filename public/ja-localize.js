@@ -61,18 +61,20 @@ export function localizeEffortLabel(label) {
   return EFFORT_LABELS.get(raw.toLowerCase()) || raw;
 }
 
+const SHORT_EFFORT_LABELS = new Map([
+  ['extra high', 'XH'],
+  ['high', 'H'],
+  ['medium', 'M'],
+  ['low', 'L'],
+]);
+
 /**
- * Translate model row label (e.g., Orchestrator -> オーケストラ (Orchestrator)).
+ * Keep model row label in full English for the model picker modal (no Japanese Orchestrator translation).
  * @param {string} label
  * @returns {string}
  */
 export function localizeModelLabel(label) {
-  const raw = String(label || '').trim();
-  if (!raw) return '';
-  if (raw.toLowerCase() === 'orchestrator') {
-    return 'オーケストラ (Orchestrator)';
-  }
-  return raw;
+  return String(label || '').trim();
 }
 
 /**
@@ -92,16 +94,24 @@ export function localizeModelDescription(desc) {
 }
 
 /**
- * Translate the current model badge shown in the composer bar.
+ * Format the current model badge in compact English for the composer bar
+ * (e.g., "Orchestrator Gemini 4 Neon High" -> "Orch G4 Neon (H)").
+ * Full unabbreviated names are preserved inside the model selection modal.
  * @param {string} currentModel
  * @returns {string}
  */
 export function localizeCurrentModel(currentModel) {
   const raw = String(currentModel || '').trim();
   if (!raw) return '';
-  let out = raw.replace(/^Orchestrator\b/i, 'オーケストラ');
-  out = out.replace(/\b(Extra High|High|Medium|Low)$/i, (eff) => `[${localizeEffortLabel(eff)}]`);
-  return out;
+  let out = raw;
+  out = out.replace(/^Orchestrator\b/i, 'Orch');
+  out = out.replace(/\bGemini\s+(\d+(?:\.\d+)?)\b/gi, 'G$1');
+  out = out.replace(/\bClaude\s+(Sonnet|Opus|Haiku)\b/gi, '$1');
+  out = out.replace(/\b(Extra High|High|Medium|Low)$/i, (eff) => {
+    const shortEff = SHORT_EFFORT_LABELS.get(eff.toLowerCase()) || eff;
+    return `(${shortEff})`;
+  });
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /**

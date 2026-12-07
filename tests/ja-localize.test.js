@@ -34,7 +34,7 @@ test('localizeActionLabel and model/effort localizers translate UI controls', ()
   assert.equal(localizeActionLabel('Approve'), '承認');
   assert.equal(localizeActionLabel('Reject'), '拒否');
   assert.equal(localizeActionLabel('Stop'), '停止');
-  assert.equal(localizeModelLabel('Orchestrator'), 'オーケストラ (Orchestrator)');
+  assert.equal(localizeModelLabel('Orchestrator'), 'Orchestrator');
   assert.equal(localizeEffortLabel('High'), '高 (High)');
   assert.equal(localizeEffortLabel('Medium'), '中 (Medium)');
   assert.equal(localizeEffortLabel('Low'), '低 (Low)');
@@ -42,6 +42,14 @@ test('localizeActionLabel and model/effort localizers translate UI controls', ()
   assert.equal(localizeModelDescription('現在: High'), '現在: 高 (High)');
   assert.equal(
     localizeCurrentModel('Orchestrator Gemini 4 Neon High'),
-    'オーケストラ Gemini 4 Neon [高 (High)]'
+    'Orch G4 Neon (H)'
+  );
+  assert.equal(
+    localizeCurrentModel('Gemini 4 Carbon Extra High'),
+    'G4 Carbon (XH)'
+  );
+  assert.equal(
+    localizeCurrentModel('Claude Sonnet 5.5 Medium'),
+    'Sonnet 5.5 (M)'
   );
 });

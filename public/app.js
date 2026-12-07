@@ -436,8 +436,9 @@ function renderModelBar() {
   el.currentModelLabel.textContent = modelName
     ? localizeCurrentModel(modelName)
     : connected
-      ? 'モデル選択'
+      ? 'Model'
       : '未接続';
+  el.modelPickerBtn.title = modelName || 'AIモデル選択';
   el.modelPickerBtn.disabled = !connected;
 }
 
