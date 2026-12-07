@@ -759,7 +759,7 @@ function switchToLogin() {
   el.passwordInput.focus();
 }
 
-async function switchToChat() {
+async function switchToChat({ skipAutoLaunch = false } = {}) {
   appState.authenticated = true;
   el.loginView.hidden = true;
   el.chatView.hidden = false;
@@ -770,6 +770,15 @@ async function switchToChat() {
     if (initial.bridgeRoot) appState.bridgeRoot = initial.bridgeRoot;
     renderAll();
     scrollToBottom(false);
+    if (!skipAutoLaunch && appState.cdpStatus?.state === 'disconnected') {
+      apiFetch('/api/ide/launch', { method: 'POST' })
+        .then((res) => {
+          if (res?.launched) {
+            showToast('Antigravity IDE を自動起動しました（数秒で接続されます）', 4000);
+          }
+        })
+        .catch(() => {});
+    }
   } catch (err) {
     showToast(err.message);
   }
@@ -788,12 +797,15 @@ el.loginForm.addEventListener('submit', async (e) => {
   el.loginError.hidden = true;
   el.loginSubmitBtn.disabled = true;
   try {
-    await apiFetch('/api/auth/login', {
+    const loginRes = await apiFetch('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ password: el.passwordInput.value }),
     });
     el.passwordInput.value = '';
-    await switchToChat();
+    await switchToChat({ skipAutoLaunch: true });
+    if (loginRes?.ideAutoLaunch?.launched) {
+      showToast('Antigravity IDE を自動起動しました（数秒で接続されます）', 4000);
+    }
   } catch (err) {
     el.loginError.textContent = err.message;
     el.loginError.hidden = false;

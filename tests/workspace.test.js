@@ -7,6 +7,7 @@ import {
   createWorkspace,
   createWorkspaceFile,
   gitPullWorkspace,
+  launchIdeWithCdp,
   listWorkspaceFiles,
   listWorkspaces,
   readWorkspaceFile,
@@ -175,4 +176,30 @@ test('createWorkspaceFile creates a new file safely and rejects duplicates or tr
   } finally {
     fs.rmSync(tmpWs, { recursive: true, force: true });
   }
+});
+
+test('launchIdeWithCdp skips launch when CDP is active and spawns IDE with CDP port when stopped', async () => {
+  const already = await launchIdeWithCdp({
+    cdpPort: 9000,
+    checkCdp: async () => true,
+    execLauncher: () => {
+      throw new Error('Should not launch when already running');
+    },
+  });
+  assert.equal(already.ok, true);
+  assert.equal(already.launched, false);
+  assert.equal(already.alreadyRunning, true);
+
+  const calls = [];
+  const launched = await launchIdeWithCdp({
+    cdpPort: 9000,
+    ideExecutable: 'C:\\Mock\\Antigravity IDE.exe',
+    checkCdp: async () => false,
+    execLauncher: (exe, args) => calls.push({ exe, args }),
+  });
+  assert.equal(launched.ok, true);
+  assert.equal(launched.launched, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].exe, 'C:\\Mock\\Antigravity IDE.exe');
+  assert.deepEqual(calls[0].args, ['--remote-debugging-port=9000']);
 });

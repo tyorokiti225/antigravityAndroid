@@ -6,7 +6,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { createAuthManager } from './auth.js';
 import { BridgeService } from './bridge-service.js';
 import { loadConfig } from './config.js';
-import { createWorkspace, createWorkspaceFile, gitPullWorkspace, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
+import { createWorkspace, createWorkspaceFile, gitPullWorkspace, launchIdeWithCdp, listWorkspaceFiles, listWorkspaces, openWorkspaceInIde, readWorkspaceFile, runPowerShellCommand, writeWorkspaceFile } from './workspace-manager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -38,7 +38,40 @@ export function createAppServer(config, deps = {}) {
     readWorkspaceFile: deps.workspaceManager?.readWorkspaceFile || readWorkspaceFile,
     writeWorkspaceFile: deps.workspaceManager?.writeWorkspaceFile || writeWorkspaceFile,
     createWorkspaceFile: deps.workspaceManager?.createWorkspaceFile || createWorkspaceFile,
+    launchIdeWithCdp: deps.workspaceManager?.launchIdeWithCdp || launchIdeWithCdp,
   };
+
+  let lastAutoLaunchAt = 0;
+  async function maybeAutoLaunchIde() {
+    if (config.autoLaunchIde === false) {
+      return { ok: true, launched: false, reason: 'disabled' };
+    }
+    if (bridge.getStatus().state === 'connected') {
+      return { ok: true, launched: false, alreadyRunning: true };
+    }
+    if (Date.now() - lastAutoLaunchAt < 30_000) {
+      return { ok: true, launched: false, reason: 'cooldown' };
+    }
+    try {
+      const res = await wsMgr.launchIdeWithCdp({
+        cdpHost: config.cdpHost,
+        cdpPort: config.cdpPort,
+      });
+      if (res && res.launched) {
+        lastAutoLaunchAt = Date.now();
+        for (const delay of [3000, 7000, 12000]) {
+          setTimeout(() => {
+            if (bridge.getStatus().state !== 'connected') {
+              bridge.reconnect().catch(() => {});
+            }
+          }, delay);
+        }
+      }
+      return res;
+    } catch (err) {
+      return { ok: false, launched: false, error: err?.message || 'Failed to launch IDE.' };
+    }
+  }
 
   function sendError(res, err, fallbackMsg) {
     const msg = err?.message || fallbackMsg;
@@ -60,7 +93,7 @@ export function createAppServer(config, deps = {}) {
     res.json({ authenticated: auth.authenticateRequest(req) });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/login', async (req, res) => {
     const password = req.body?.password;
     if (typeof password !== 'string' || password.length === 0) {
       res.status(400).json({ error: 'Password is required.' });
@@ -84,7 +117,8 @@ export function createAppServer(config, deps = {}) {
     }
 
     res.setHeader('Set-Cookie', auth.formatSessionCookie(result.token));
-    res.json({ ok: true });
+    const ideAutoLaunch = await maybeAutoLaunchIde();
+    res.json({ ok: true, ideAutoLaunch });
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -150,6 +184,11 @@ export function createAppServer(config, deps = {}) {
       const code = msg.includes('not connected') ? 503 : 400;
       res.status(code).json({ error: msg });
     }
+  });
+
+  app.post('/api/ide/launch', auth.requireAuth, async (req, res) => {
+    const result = await maybeAutoLaunchIde();
+    res.status(result?.ok === false ? 500 : 200).json(result);
   });
 
   app.post('/api/reconnect', auth.requireAuth, async (req, res) => {

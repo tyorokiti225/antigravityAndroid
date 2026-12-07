@@ -630,3 +630,68 @@ export function createWorkspaceFile(workspaceDir, rawRelPath, initialContent = '
     lineCount,
   };
 }
+
+/**
+ * Launch Antigravity IDE with CDP enabled if CDP is not already listening.
+ * @param {{
+ *   cdpHost?: string,
+ *   cdpPort?: number,
+ *   workspacePath?: string | null,
+ *   ideExecutable?: string | null,
+ *   checkCdp?: () => Promise<boolean>,
+ *   execLauncher?: (exePath: string, args: string[]) => void,
+ * }} [options]
+ */
+export async function launchIdeWithCdp(options = {}) {
+  const cdpHost = options.cdpHost || '127.0.0.1';
+  const cdpPort = Number(options.cdpPort) || 9000;
+
+  let cdpAlive = false;
+  if (typeof options.checkCdp === 'function') {
+    cdpAlive = Boolean(await options.checkCdp());
+  } else {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const res = await fetch(`http://${cdpHost}:${cdpPort}/json`, { signal: controller.signal });
+      cdpAlive = res.ok;
+    } catch {
+      cdpAlive = false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  if (cdpAlive) {
+    return { ok: true, launched: false, alreadyRunning: true, cdpPort };
+  }
+
+  const exePath = options.ideExecutable || findIdeExecutable();
+  if (!exePath) {
+    return {
+      ok: false,
+      launched: false,
+      alreadyRunning: false,
+      error: 'Antigravity IDE executable not found.',
+    };
+  }
+
+  const args = [];
+  if (typeof options.workspacePath === 'string' && options.workspacePath.trim() && fs.existsSync(options.workspacePath.trim())) {
+    args.push(options.workspacePath.trim());
+  }
+  args.push(`--remote-debugging-port=${cdpPort}`);
+
+  if (typeof options.execLauncher === 'function') {
+    options.execLauncher(exePath, args);
+  } else {
+    const child = spawn(exePath, args, {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    });
+    child.unref();
+  }
+
+  return { ok: true, launched: true, alreadyRunning: false, executable: exePath, cdpPort };
+}
