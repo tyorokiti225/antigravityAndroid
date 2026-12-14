@@ -677,3 +677,69 @@ test('BridgeService.checkWorkbenchUnsavedState detects dirty files from workbenc
   assert.deepEqual(res.dirtyFiles, ['test.xtx']);
   assert.equal(bridge.lastUnsavedWorkbenchTargetId, 'wb-page');
 });
+
+test('BridgeService auto-refreshes usage after AI response completion and on periodic interval', async () => {
+  const { BridgeService } = await import('../src/bridge-service.js');
+  let generating = true;
+  let msgCount = 1;
+  const fakeCdp = {
+    state: 'connected',
+    targetInfo: { id: 'iframe-chat' },
+    on() {},
+    close() {},
+    getStatus() { return { state: 'connected' }; },
+    async evaluate() {
+      return {
+        unchanged: false,
+        version: msgCount,
+        hasContainer: true,
+        hasInput: true,
+        isGenerating: generating,
+        actions: [],
+        messages: Array.from({ length: msgCount }, (_, i) => ({
+          id: `m-${i}`,
+          role: i % 2 === 0 ? 'user' : 'assistant',
+          html: `<p>msg-${i}</p>`,
+          text: `msg-${i}`,
+        })),
+        snapshotHtml: '',
+      };
+    },
+  };
+
+  const bridge = new BridgeService(
+    { cdpHost: '127.0.0.1', cdpPort: 9000, pollIntervalMs: 5000, usageIntervalMs: 120 },
+    { cdpClient: fakeCdp }
+  );
+
+  let usageCalls = 0;
+  bridge.getUsage = async ({ force }) => {
+    assert.equal(force, true);
+    usageCalls += 1;
+    const usage = { available: true, hourlyPercent: 90 - usageCalls, weeklyPercent: 74, fetchedAt: new Date().toISOString() };
+    bridge.state = { ...bridge.state, usage };
+    bridge.emit('state', bridge.state);
+    return usage;
+  };
+
+  try {
+    // 1. Poll while generating = true -> no usage refresh yet
+    await bridge.poll(true);
+    assert.equal(usageCalls, 0);
+
+    // 2. AI finishes generating -> triggers scheduleUsageRefresh(800)
+    generating = false;
+    msgCount = 2;
+    await bridge.poll(true);
+    await waitFor(() => usageCalls >= 1, 2000);
+    assert.ok(usageCalls >= 1);
+
+    // 3. Periodic usage polling triggers additional refreshes automatically
+    const beforePeriodic = usageCalls;
+    bridge.startUsagePolling();
+    await waitFor(() => usageCalls > beforePeriodic, 1500);
+    assert.ok(usageCalls > beforePeriodic);
+  } finally {
+    bridge.stop();
+  }
+});

@@ -92,8 +92,13 @@ export class BridgeService extends EventEmitter {
       });
 
     this.pollIntervalMs = config.pollIntervalMs || 500;
+    this.usageIntervalMs = Number(config.usageIntervalMs) > 0 ? Number(config.usageIntervalMs) : 60_000;
     this.pollTimer = null;
+    this.usageTimer = null;
+    this.usageRefreshTimer = null;
     this.polling = false;
+    this.usageRefreshing = false;
+    this.pendingUsageAfterSend = false;
     this.modelMenuBusy = false;
     this.modelMenuQueue = Promise.resolve();
     this.lastVersion = -1;
@@ -116,6 +121,7 @@ export class BridgeService extends EventEmitter {
 
   async start() {
     this.startPolling();
+    this.startUsagePolling();
     try {
       await this.cdp.connect();
     } catch {
@@ -130,10 +136,61 @@ export class BridgeService extends EventEmitter {
     }, this.pollIntervalMs);
   }
 
+  startUsagePolling() {
+    if (this.usageTimer) return;
+    this.usageTimer = setInterval(() => {
+      if (
+        this.cdp.state === 'connected' &&
+        !this.state.isGenerating &&
+        !this.modelMenuBusy &&
+        !this.usageRefreshing
+      ) {
+        this.refreshUsageSilently().catch(() => {});
+      }
+    }, this.usageIntervalMs);
+  }
+
   stopPolling() {
     if (this.pollTimer) {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
+    }
+    if (this.usageTimer) {
+      clearInterval(this.usageTimer);
+      this.usageTimer = null;
+    }
+    if (this.usageRefreshTimer) {
+      clearTimeout(this.usageRefreshTimer);
+      this.usageRefreshTimer = null;
+    }
+  }
+
+  scheduleUsageRefresh(delayMs = 800) {
+    if (this.usageRefreshTimer) {
+      clearTimeout(this.usageRefreshTimer);
+    }
+    this.usageRefreshTimer = setTimeout(() => {
+      this.usageRefreshTimer = null;
+      this.refreshUsageSilently().catch(() => {});
+    }, delayMs);
+  }
+
+  async refreshUsageSilently() {
+    if (
+      this.usageRefreshing ||
+      this.cdp.state !== 'connected' ||
+      this.state.isGenerating ||
+      this.modelMenuBusy
+    ) {
+      return null;
+    }
+    this.usageRefreshing = true;
+    try {
+      return await this.getUsage({ force: true });
+    } catch {
+      return null;
+    } finally {
+      this.usageRefreshing = false;
     }
   }
 
@@ -228,12 +285,27 @@ export class BridgeService extends EventEmitter {
         updatedAt: raw.updatedAt || new Date().toISOString(),
       };
 
+      const prevGenerating = Boolean(this.state.isGenerating);
+      const prevMsgCount = Array.isArray(this.state.messages) ? this.state.messages.length : 0;
+
       const nextHash = hashStatePayload(nextState);
       if (nextHash !== this.lastHash) {
         this.lastHash = nextHash;
         this.state = nextState;
         this.emit('state', this.state);
       }
+
+      const finishedGenerating = prevGenerating && !nextState.isGenerating;
+      const finishedAfterSend =
+        this.pendingUsageAfterSend &&
+        !nextState.isGenerating &&
+        nextState.messages.length > prevMsgCount;
+
+      if (finishedGenerating || finishedAfterSend) {
+        this.pendingUsageAfterSend = false;
+        this.scheduleUsageRefresh(800);
+      }
+
       this.maybeDispatchNextQueuedPrompt();
       return this.state;
     } catch {
@@ -316,6 +388,7 @@ export class BridgeService extends EventEmitter {
     setTimeout(() => {
       this.poll(true).catch(() => {});
     }, 200);
+    this.pendingUsageAfterSend = true;
 
     return {
       ok: true,
